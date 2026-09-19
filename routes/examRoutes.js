@@ -1,0 +1,69 @@
+// backend/routes/examRoutes.js
+import express from "express";
+import { protect } from "../middleware/AuthMiddleware.js";
+import { protectTeacher } from "../middleware/ProtectTeacher.js";
+import gradingRoutes from "./gradingRoutes.js";
+import {
+  createExam,
+  getTeacherExams,
+  getExamSubmissions,
+  downloadSebConfig,
+  getStudentSebLaunchConfig,
+  uploadExamImage,
+  generateAiQuestions,
+  getTeacherExamAnalytics,
+  publishExam,
+  pauseExam,
+  resumeExam,
+  publishResults,
+  archiveExam,
+  gradeSubmission,
+  validateExamToken,
+  startExamSession,
+  submitExam,
+  logCheating,
+  autosaveExam,
+  proctorHeartbeat,
+  getExamLiveMonitor,
+  createExamLaunchToken,
+  consumeExamLaunchToken,
+  recordExamFault,
+  getFaultStatus,
+} from "../controller/ExamController.js";
+
+const router = express.Router();
+
+// ── Teacher (protected) ──────────────────────────────────────────────
+router.post("/", protectTeacher, createExam);
+router.get("/", protectTeacher, getTeacherExams);
+router.get("/analytics", protectTeacher, getTeacherExamAnalytics);
+router.get("/:examId/submissions", protectTeacher, getExamSubmissions);
+router.use("/:examId/submissions", gradingRoutes);
+router.get("/:examId/seb-config", protectTeacher, downloadSebConfig);
+router.post("/:examId/publish", protectTeacher, publishExam);
+router.put("/:examId/publish", protectTeacher, publishExam);
+router.post("/:examId/pause", protectTeacher, pauseExam);
+router.post("/:examId/resume", protectTeacher, resumeExam);
+router.post("/:examId/publish-results", protectTeacher, publishResults);
+router.post("/:examId/archive", protectTeacher, archiveExam);
+router.patch("/:examId/submissions/:submissionId/grade", protectTeacher, gradeSubmission);
+router.get("/:examId/live-monitor", protectTeacher, getExamLiveMonitor);
+router.post("/upload-image", protectTeacher, uploadExamImage);
+router.post("/generate-ai-questions", protectTeacher, generateAiQuestions);
+
+// ── Public — fetched by SEB itself, no cookies/JWT available ─────────
+router.get("/student/seb-launch", getStudentSebLaunchConfig);
+router.get("/session/:launchToken", consumeExamLaunchToken); // <-- the missing route
+
+// ── Student (protected — normal browser tab, already logged in) ─────
+router.post("/student/validate-token", protect, validateExamToken);
+router.post("/student/:examId/launch-token", protect, createExamLaunchToken); // <-- also missing
+router.get("/student/:examId/start", protect, startExamSession);
+router.post("/student/:examId/submit", protect, submitExam);
+router.post("/student/:examId/log-cheating", protect, logCheating);
+router.post("/student/:examId/autosave", protect, autosaveExam);
+router.post("/student/:examId/proctor-heartbeat", protect, proctorHeartbeat);
+router.post("/student/:examId/record-fault", protect, recordExamFault);
+router.get("/student/:examId/fault-status", protect, getFaultStatus);
+
+export default router;

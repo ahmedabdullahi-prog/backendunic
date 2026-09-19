@@ -1,0 +1,254 @@
+import { authService } from "../services/auth.service.js";
+import { passwordService } from "../services/password.service.js";
+import { registryService } from "../services/registry.service.js";
+import { catchAsync } from "../utils/catchAsync.js";
+import { formatResponse } from "../utils/response.js";
+import { setAuthCookies, clearAuthCookies } from "../utils/cookies.js";
+import AppError from "../utils/AppError.js";
+import User from "../model/User.js";
+import fs from "fs";
+import { deleteCloudinaryResource } from "../utils/cloudinaryFiles.js";
+
+// ─── Register ────────────────────────────────────────────────────────────────
+export const register = catchAsync(async (req, res) => {
+  const device = {
+    deviceId: req.body.deviceId || null,
+    userAgent: req.headers["user-agent"] || null,
+  };
+
+  const result = await authService.register({ ...req.body, device });
+  return res.status(201).json(
+    formatResponse(true, "Registration successful. Please check your email for the verification code.", result)
+  );
+});
+
+// ─── Verify Email ─────────────────────────────────────────────────────────────
+export const verifyEmail = catchAsync(async (req, res) => {
+  const { email, code } = req.body;
+  const result = await authService.verifyEmail(email, code);
+  return res.status(200).json(
+    formatResponse(true, "Email verified successfully.", result)
+  );
+});
+
+// ─── Resend Verification Code ─────────────────────────────────────────────────
+export const resendVerificationCode = catchAsync(async (req, res) => {
+  const { email } = req.body;
+  await authService.resendVerificationCode(email);
+  return res.status(200).json(
+    formatResponse(true, "A new verification code has been sent to your email.")
+  );
+});
+
+// ─── Login ────────────────────────────────────────────────────────────────────
+export const login = catchAsync(async (req, res) => {
+  const device = {
+    deviceId: req.body.deviceId || null,
+    userAgent: req.headers["user-agent"] || null,
+  };
+  const ip = req.ip || req.socket?.remoteAddress;
+  const result = await authService.login({ ...req.body, device, ip });
+  setAuthCookies(res, result.accessToken, result.refreshToken, req);
+  return res.status(200).json(
+    formatResponse(true, "Login successful.", { user: result.user, accessToken: result.accessToken })
+  );
+});
+
+// ─── Google OAuth Credential (Google One Tap / @react-oauth/google) ─────────
+export const googleAuthCredential = catchAsync(async (req, res) => {
+  const { credential, deviceId, clientId } = req.body;
+  const device = {
+    deviceId: deviceId || null,
+    userAgent: req.headers["user-agent"] || null,
+  };
+  const ip = req.ip || req.socket?.remoteAddress;
+  const result = await authService.loginWithGoogleCredential(credential, device, ip, clientId);
+  setAuthCookies(res, result.accessToken, result.refreshToken, req);
+  return res.status(200).json(
+    formatResponse(true, "Google authentication successful.", { user: result.user, accessToken: result.accessToken })
+  );
+});
+
+// ─── Logout ───────────────────────────────────────────────────────────────────
+export const logout = catchAsync(async (req, res) => {
+  const refreshToken = req.cookies.refreshToken;
+  if (refreshToken) {
+    await authService.logout(req.user.id, refreshToken);
+  }
+  clearAuthCookies(res, req);
+  return res.status(200).json(
+    formatResponse(true, "Logged out successfully.")
+  );
+});
+
+// ─── Get Current User ─────────────────────────────────────────────────────────
+export const me = catchAsync(async (req, res) => {
+  const user = await authService.me(req.user.id);
+  return res.status(200).json(
+    formatResponse(true, "User profile fetched successfully.", user)
+  );
+});
+
+// ─── Refresh Token ────────────────────────────────────────────────────────────
+export const refreshToken = catchAsync(async (req, res) => {
+  const refreshToken = req.cookies.refreshToken;
+  if (!refreshToken) {
+    clearAuthCookies(res, req);
+    throw new AppError("Session expired. Please log in again.", 401);
+  }
+
+  const device = {
+    deviceId: req.body?.deviceId || null,
+    userAgent: req.headers["user-agent"] || null,
+  };
+  const ip = req.ip || req.socket?.remoteAddress;
+
+  const { accessToken, refreshToken: newRefreshToken } =
+    await authService.rotateRefreshToken(refreshToken, device, ip);
+
+  setAuthCookies(res, accessToken, newRefreshToken, req);
+
+  return res.status(200).json(
+    formatResponse(true, "Token refreshed successfully.", { accessToken })
+  );
+});
+
+// ─── Forgot Password ──────────────────────────────────────────────────────────
+export const forgotPassword = catchAsync(async (req, res) => {
+  const result = await passwordService.forgotPassword(req.body.email);
+  if (result?.googleAccount) {
+    return res.status(400).json(formatResponse(false, result.message));
+  }
+  return res.status(200).json(
+    formatResponse(true, "If the email is registered, a password reset code has been sent.")
+  );
+});
+
+// ─── Reset Password ───────────────────────────────────────────────────────────
+export const resetPassword = catchAsync(async (req, res) => {
+  const { email, code, newPassword } = req.body;
+  await passwordService.resetPassword(email, code, newPassword);
+  return res.status(200).json(
+    formatResponse(true, "Password has been reset successfully.")
+  );
+});
+
+// ─── Update Password (authenticated) ─────────────────────────────────────────
+export const updatePassword = catchAsync(async (req, res) => {
+  const { currentPassword, newPassword } = req.body;
+  await passwordService.updatePassword(req.user.id, currentPassword, newPassword);
+  return res.status(200).json(
+    formatResponse(true, "Password updated successfully.")
+  );
+});
+
+// ─── Check University ID ──────────────────────────────────────────────────────
+export const checkUniversityId = catchAsync(async (req, res) => {
+  const result = await registryService.checkUniversityId(req.body.universityId);
+  return res.status(200).json(
+    formatResponse(true, "University ID is valid and available for claiming.", result)
+  );
+});
+
+// ─── Confirm University ID ────────────────────────────────────────────────────
+export const confirmUniversityId = catchAsync(async (req, res) => {
+  const result = await registryService.confirmUniversityId(req.user.id, req.body);
+  return res.status(200).json(
+    formatResponse(true, "University ID verified and linked successfully.", result)
+  );
+});
+
+// ─── Update Profile ───────────────────────────────────────────────────────────
+export const updateProfile = catchAsync(async (req, res) => {
+  const { name, email, displayName, phone, department, bio, skills, preferredLanguage } = req.body;
+
+  if (email) {
+    const conflict = await User.findOne({
+      email: email.trim().toLowerCase(),
+      _id: { $ne: req.user.id },
+    });
+    if (conflict) {
+      return res.status(400).json(formatResponse(false, "Email is already in use."));
+    }
+  }
+
+  const update = {};
+  if (name !== undefined) update.name = name.trim();
+  if (email !== undefined) update.email = email.trim().toLowerCase();
+  if (displayName !== undefined) update.displayName = displayName.trim();
+  if (phone !== undefined) update.phone = phone.trim();
+  if (department !== undefined) update.department = department.trim();
+  if (bio !== undefined) update.bio = bio.slice(0, 280);
+  if (preferredLanguage !== undefined && ["en", "so"].includes(preferredLanguage)) {
+    update.preferredLanguage = preferredLanguage;
+  }
+  if (skills !== undefined) {
+    if (Array.isArray(skills)) {
+      update.skills = skills;
+    } else if (typeof skills === "string") {
+      try { update.skills = JSON.parse(skills); } catch { update.skills = [skills]; }
+    }
+  }
+
+  if (req.file) {
+    const current = await User.findById(req.user.id).select("photo avatar photoPublicId");
+
+    if (current?.photoPublicId) {
+      await deleteCloudinaryResource(current.photoPublicId, "image", "upload");
+    } else {
+      const oldPhoto = current?.photo || current?.avatar;
+      if (oldPhoto && oldPhoto.startsWith("uploads/")) {
+        fs.unlink(oldPhoto, () => { });
+      }
+    }
+
+    const photoPath = req.file.path.replace(/\\/g, "/");
+    update.photo = photoPath;
+    update.avatar = photoPath;
+    update.photoPublicId = req.file.filename;
+  }
+
+  const user = await User.findByIdAndUpdate(req.user.id, update, {
+    returnDocument: "after",
+    runValidators: true,
+  }).select("-password");
+
+  return res.status(200).json(
+    formatResponse(true, "Profile updated successfully.", { user })
+  );
+});
+
+// ─── Firebase Config ─────────────────────────────────────────────────────────
+const publicFirebaseConfig = () => ({
+  apiKey: process.env.FIREBASE_API_KEY || null,
+  authDomain: process.env.FIREBASE_AUTH_DOMAIN || null,
+  projectId: process.env.FIREBASE_PROJECT_ID || null,
+  storageBucket: process.env.FIREBASE_STORAGE_BUCKET || null,
+  messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || null,
+  appId: process.env.FIREBASE_APP_ID || null,
+});
+
+export const getFirebaseConfig = catchAsync(async (_req, res) => {
+  res.json(formatResponse(true, "Firebase config fetched.", publicFirebaseConfig()));
+});
+
+// ─── FCM Token ───────────────────────────────────────────────────────────────
+export const saveFcmToken = catchAsync(async (req, res) => {
+  const { token } = req.body;
+  if (!token || typeof token !== "string" || token.length < 20) {
+    return res.status(400).json(formatResponse(false, "Invalid token."));
+  }
+
+  const user = await User.findById(req.user.id).select("+fcmTokens");
+  if (!user) {
+    return res.status(404).json(formatResponse(false, "User not found."));
+  }
+
+  const cleaned = token.trim();
+  const existing = new Set([...(user.fcmTokens ?? [])]);
+  existing.add(cleaned);
+  user.fcmTokens = [...existing].slice(-10);
+  await user.save();
+
+  res.json(formatResponse(true, "Push token saved."));
+});

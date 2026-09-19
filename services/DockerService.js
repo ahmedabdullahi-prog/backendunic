@@ -1,0 +1,296 @@
+// backend/services/DockerService.js
+import Docker from "dockerode";
+import { v4 as uuidv4 } from "uuid";
+const docker = new Docker();
+const sessions = new Map();
+
+const CONTAINER_IMAGE = "exam-sandbox:latest";
+const SESSION_TTL_MS  = 3 * 60 * 60 * 1000; // 3 hours
+
+// ── Pre-warmed container pool ──────────────────────────────────────────────
+// Instead of creating a container on demand (adds 2-5s latency), we
+// maintain a pool of ready-to-use sessions. On acquisition, a session is
+// moved from the pool to the caller; the pool is refilled in the
+// background. Pool size is tuned via DOCKER_POOL_SIZE (default: 20).
+// For 5 000+ concurrent students: run multiple server instances behind a
+// load balancer, each with its own pool. One Node process should reliably
+// handle ~2 000 concurrent containers given enough host RAM/CPU.
+const POOL_SIZE = parseInt(process.env.DOCKER_POOL_SIZE || "0", 10);
+
+const warmPool  = [];  // array of ready sessionIds
+let   poolFilling = false;
+
+async function fillPool() {
+  if (poolFilling) return;
+  poolFilling = true;
+  try {
+    while (warmPool.length < POOL_SIZE) {
+      // Use a generic studentId/examId for the pool slot; these are
+      // overwritten with real values when the session is acquired.
+      const sid = await createSession("__pool__", "__pool__");
+      warmPool.push(sid);
+      console.log(`[DockerPool] Warmed ${warmPool.length}/${POOL_SIZE} slots`);
+    }
+  } catch (err) {
+    console.warn(`[DockerPool] Fill error (will retry later): ${err.message}`);
+  } finally {
+    poolFilling = false;
+  }
+}
+
+/**
+ * acquireSession(studentId, examId)
+ * ----------------------------------
+ * Returns a ready sessionId as fast as possible.
+ * - If the pool has a pre-warmed slot, returns it instantly (~0ms) and
+ *   kicks off a background pool refill.
+ * - If the pool is empty (burst traffic), creates a new session on demand
+ *   (~2-5s) without blocking the pool refill.
+ */
+export async function acquireSession(studentId, examId) {
+  if (warmPool.length > 0) {
+    const sessionId = warmPool.shift();
+    // Re-tag the session with the real student/exam
+    const session = sessions.get(sessionId);
+    if (session) {
+      session.studentId = String(studentId);
+      session.examId    = String(examId);
+    }
+    // Refill pool in background — don’t await
+    setImmediate(() => fillPool().catch(() => {}));
+    console.log(`[DockerPool] Assigned pooled session ${sessionId} to student ${studentId}. Pool: ${warmPool.length}/${POOL_SIZE}`);
+    return sessionId;
+  }
+  // Pool empty — direct creation (happens during burst above pool capacity)
+  console.warn(`[DockerPool] Pool empty, creating session directly for student ${studentId}`);
+  return createSession(studentId, examId);
+}
+
+// ✅ FIX 2: Track which image is actually available.
+// The old code had:
+//   Image: CONTAINER_IMAGE === "exam-sandbox:latest" ? "ubuntu:22.04" : CONTAINER_IMAGE
+// CONTAINER_IMAGE is *always* "exam-sandbox:latest", so that ternary always
+// resolved to "ubuntu:22.04" — your custom Dockerfile (with python3, gcc, node…)
+// was NEVER used. This module-level variable is set by ensureSandboxImage()
+// and then read by createSession().
+export let resolvedImage = "ubuntu:22.04"; // safe default until ensureSandboxImage() runs
+
+// ─── Ensure the sandbox image exists + start pool ───────────────────────────
+export async function ensureSandboxImage() {
+  try {
+    await docker.getImage(CONTAINER_IMAGE).inspect();
+    resolvedImage = CONTAINER_IMAGE; // ✅ custom image found — use it
+    console.log(`[DockerService] Image ${CONTAINER_IMAGE} ready.`);
+  } catch {
+    console.log(
+      `[DockerService] Image ${CONTAINER_IMAGE} not found — pulling ubuntu:22.04 as fallback.`
+    );
+    await new Promise((resolve, reject) => {
+      docker.pull("ubuntu:22.04", (err, stream) => {
+        if (err) return reject(err);
+        docker.modem.followProgress(stream, err => (err ? reject(err) : resolve()));
+      });
+    });
+    resolvedImage = "ubuntu:22.04"; // fallback
+  }
+  // Pre-warm the container pool so students get instant (~0ms) sessions
+  if (POOL_SIZE > 0) {
+  console.log(`[DockerPool] Starting pre-warm (${POOL_SIZE} slots)…`);
+  fillPool().catch(err =>
+    console.warn("[DockerPool] Initial fill failed:", err.message)
+  );
+} else {
+  console.log("[DockerPool] Pre-warm disabled.");
+}
+}
+
+// ─── Create a container for a student ───────────────────────────────────────
+export async function createSession(studentId, examId) {
+  const sessionId = uuidv4();
+
+  const container = await docker.createContainer({
+    // ✅ FIX 2: Use resolvedImage (set by ensureSandboxImage at startup).
+    // Previously always "ubuntu:22.04" regardless of what was built.
+    Image: resolvedImage,
+    name:  `exam-${sessionId.slice(0, 8)}`,
+    Cmd:   ["/bin/bash"],
+    Tty:        true,
+    OpenStdin:  true,
+    StdinOnce:  false,
+    HostConfig: {
+      Memory:      256 * 1024 * 1024,
+      NanoCpus:    500_000_000,
+      NetworkMode: "none",
+      AutoRemove:  false,
+      PidsLimit:   50,
+      ReadonlyRootfs: false,
+      Tmpfs: { "/tmp": "size=64m" },
+    },
+    WorkingDir: "/home/student",
+    Env: [
+      "HOME=/home/student",
+      "TERM=xterm-256color",
+      `STUDENT_ID=${studentId}`,
+    ],
+    User: "root",
+  });
+
+  await container.start();
+
+  // Create student home directory + rich project structure
+  await execQuiet(container, [
+    "bash",
+    "-c",
+    [
+      "useradd -m student 2>/dev/null",
+      "chown -R student /home/student",
+      // Create standard exam project folders
+      "mkdir -p /home/student/projects/web",
+      "mkdir -p /home/student/projects/python",
+      "mkdir -p /home/student/projects/c",
+      "mkdir -p /home/student/projects/database",
+      "mkdir -p /home/student/scripts",
+      "mkdir -p /home/student/notes",
+      // Starter files so the student isn't staring at a blank shell
+      "echo '#!/bin/bash\\n# Your shell script here' > /home/student/scripts/run.sh",
+      "echo '# Your Python solution' > /home/student/projects/python/main.py",
+      "echo '<!-- Your HTML project -->' > /home/student/projects/web/index.html",
+      "echo '/* Your CSS */' > /home/student/projects/web/style.css",
+      "echo '#include <stdio.h>\\nint main() { return 0; }' > /home/student/projects/c/main.c",
+      // Make scripts executable
+      "chmod +x /home/student/scripts/run.sh",
+      "chown -R student /home/student",
+    ].join(" && "),
+  ]);
+
+  sessions.set(sessionId, {
+    container,
+    studentId: String(studentId),
+    examId:    String(examId),
+    createdAt: Date.now(),
+  });
+
+  // Auto-cleanup after TTL
+  setTimeout(() => stopSession(sessionId).catch(() => {}), SESSION_TTL_MS);
+
+  console.log(
+    `[DockerService] Session ${sessionId} created for student ${studentId} (image: ${resolvedImage})`
+  );
+  return sessionId;
+}
+
+// ─── Run a command in the container and return stdout ───────────────────────
+export async function execCommand(sessionId, command) {
+  const session = sessions.get(sessionId);
+  if (!session) throw new Error("Session not found");
+
+  const { container } = session;
+
+  const output = await Promise.race([
+    execQuiet(container, ["bash", "-lc", command], "/home/student", "student"),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("Command timed out (10s)")), 10_000)
+    ),
+  ]);
+
+  return output;
+}
+
+// ─── List files in student home ──────────────────────────────────────────────
+export async function listFiles(sessionId, path = "/home/student") {
+  return execCommand(sessionId, `ls -la ${path} 2>&1`);
+}
+
+// ─── Run validation commands and return pass/fail ────────────────────────────
+export async function validateTasks(sessionId, validationCommands) {
+  const results = [];
+
+  for (const task of validationCommands) {
+    try {
+      const output   = (await execCommand(sessionId, task.command)).trim();
+      const expected = (task.expectedOutput || "").trim();
+      const passed   = expected === "" || output.includes(expected);
+      results.push({
+        command:  task.command,
+        output,
+        expected,
+        passed,
+        points: passed ? task.points : 0,
+      });
+    } catch (err) {
+      results.push({ command: task.command, output: err.message, passed: false, points: 0 });
+    }
+  }
+
+  const totalEarned   = results.reduce((s, r) => s + r.points, 0);
+  const totalPossible = validationCommands.reduce((s, t) => s + t.points, 0);
+
+  return { results, totalEarned, totalPossible };
+}
+
+// ─── Stop and remove a container ────────────────────────────────────────────
+export async function stopSession(sessionId) {
+  const session = sessions.get(sessionId);
+  if (!session) return;
+
+  sessions.delete(sessionId);
+  try {
+    await session.container.stop({ t: 5 });
+    await session.container.remove();
+    console.log(`[DockerService] Session ${sessionId} stopped and removed.`);
+  } catch (err) {
+    console.warn(`[DockerService] Cleanup warning for ${sessionId}:`, err.message);
+  }
+}
+
+// ─── Stop all sessions for a student (e.g. on exam submit) ──────────────────
+export async function stopStudentSessions(studentId) {
+  for (const [sessionId, session] of sessions.entries()) {
+    if (session.studentId === String(studentId)) {
+      await stopSession(sessionId);
+    }
+  }
+}
+
+// ─── List active sessions (admin/monitoring) ─────────────────────────────────
+export function getActiveSessions() {
+  const now = Date.now();
+  return [...sessions.entries()].map(([id, s]) => ({
+    sessionId:  id,
+    studentId:  s.studentId,
+    examId:     s.examId,
+    ageMinutes: Math.floor((now - s.createdAt) / 60_000),
+  }));
+}
+
+// ─── Internal: run a command and collect stdout+stderr ───────────────────────
+async function execQuiet(container, cmd, workingDir = "/", user = "root") {
+  const exec = await container.exec({
+    Cmd:          cmd,
+    AttachStdout: true,
+    AttachStderr: true,
+    WorkingDir:   workingDir,
+    User:         user,
+  });
+
+  const stream = await exec.start({ hijack: true, stdin: false });
+
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    stream.on("data",  chunk => chunks.push(chunk));
+    stream.on("error", reject);
+    stream.on("end",   () => {
+      // Docker multiplexes stdout/stderr with an 8-byte header per frame
+      let i = 0;
+      let output = "";
+      const buf  = Buffer.concat(chunks);
+      while (i < buf.length) {
+        if (i + 8 > buf.length) break;
+        const size = buf.readUInt32BE(i + 4);
+        output += buf.slice(i + 8, i + 8 + size).toString("utf8");
+        i += 8 + size;
+      }
+      resolve(output);
+    });
+  });
+}

@@ -1,0 +1,232 @@
+import express from 'express';
+import { connectDB } from './config/db.js';
+import passport from 'passport';
+import './config/config.js'
+import './config/passport.js';
+import apiRoutes from './routes/index.js';
+import Role from './model/userrole.js';
+import cors from "cors";
+import path from "path";
+import helmet from 'helmet';
+import hpp from 'hpp';
+import cookieParser from 'cookie-parser';
+import { sanitizeMongo, sanitizeXSS } from './utils/sinitize.js';
+import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
+import { createServer } from 'http';
+import { Server } from 'socket.io';
+import { initializeSocketEmitter } from './socket/socketEmitter.js';
+import jwt from 'jsonwebtoken';
+import { JWT_SECRET } from './config/config.js';
+import { startReservationCron } from "./services/reminderCron.js";
+import { getOnlineUsersCount, userConnected, userDisconnected } from './services/OnlineUser.js';
+import { ensureSandboxImage } from './services/DockerService.js';
+import { registerMeetingSignaling } from './socket/meetingSignaling.js';
+import seatRoutes from './routes/seatsRoutes.js';
+import adminRoutes from './routes/admin.js';
+import dns from "dns";
+import mongoose from "mongoose";
+import "./config/redis.js"; // connects on import (top-level await inside)
+
+import { DateTime } from "luxon";
+
+const app = express();
+const port = Number(process.env.PORT) || 3000;
+const httpServer = createServer(app);
+
+
+// ── Allowed origins 
+const allowedOrigins = [
+   // Local development
+  "http://localhost:5173",
+  "http://127.0.0.1:5173"
+];
+
+
+
+dns.setServers([
+  "8.8.8.8",
+  "8.8.4.4"
+]);
+// ── Security headers ──────────────────────────────────────────────────────────
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: "cross-origin" },
+}));
+
+// ── CORS — must be before routes and cookieParser ─────────────────────────────
+// credentials: true is required for the browser to accept Set-Cookie from the API.
+// The origin function dynamically allows any origin in ALLOWED_ORIGINS so that
+// both localhost and 127.0.0.1 work during development without duplicating config.
+app.use(cors({
+  origin: (origin, callback) => {
+
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+
+    callback(new Error(`CORS: origin ${origin} is not allowed`));
+  },
+
+  credentials: true,
+
+  methods: [
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS"
+  ],
+
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+    "Cache-Control",
+    "X-Requested-With"
+  ],
+
+  exposedHeaders: [
+    "Set-Cookie"
+  ]
+}));
+
+// ── Static uploads ────────────────────────────────────────────────────────────
+app.use("/uploads", (req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", req.headers.origin || "*");
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  next();
+}, express.static(path.join(process.cwd(), "uploads")));
+
+// ── Body + cookie parsing ─────────────────────────────────────────────────────
+app.use(express.json({ limit: "50mb" }));
+app.use(cookieParser());         
+
+// ── Passport ──────────────────────────────────────────────────────────────────
+app.use(passport.initialize());
+
+// ── Sanitization + misc protection ───────────────────────────────────────────
+app.use(sanitizeMongo);
+app.use(sanitizeXSS);
+app.use(hpp());
+
+// ── Trust proxy (needed for rate limiters behind Nginx / Vite proxy) ──────────
+app.set('trust proxy', 1);
+
+// ── DB + cron ─────────────────────────────────────────────────────────────────
+connectDB()
+  .then(async () => {
+    try {
+      await Role.seedDefaults();
+    } catch (err) {
+      console.error("Failed to seed default roles:", err.message);
+    }
+    startReservationCron();
+  })
+  .catch((err) => {
+    console.error("Failed to connect to DB:", err.message);
+    console.error(
+      "Server is running WITHOUT MongoDB — login/API will fail with buffering timeouts until DB is reachable."
+    );
+  });
+
+if (process.env.ENABLE_DOCKER_SANDBOX === "true") {
+  await ensureSandboxImage();
+} else {
+  console.log("Docker sandbox disabled.");
+}
+// ── API routes ────────────────────────────────────────────────────────────────
+app.use("/api/v1", apiRoutes);
+app.use("/api", apiRoutes);
+app.use("/uploads", express.static(path.resolve("uploads")));
+
+// ── Socket.IO ─────────────────────────────────────────────────────────────────
+const io = new Server(httpServer, {
+  cors: {
+   origin: [
+  "https://unicores.site",
+  "https://www.unicores.site",
+  "https://unicore-frontend-82u2.vercel.app",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173"
+],
+    credentials: true
+  }
+});
+
+initializeSocketEmitter(io);
+
+io.on("connection", (socket) => {
+  console.log("User connected:", socket.id);
+  let userId = null;
+
+  // Authenticate socket via the httpOnly accessToken cookie
+  try {
+    const cookieHeader = socket.handshake?.headers?.cookie;
+    if (cookieHeader) {
+      const match = cookieHeader
+        .split(';')
+        .map((c) => c.trim())
+        .find((c) => c.startsWith('accessToken='));
+
+      if (match) {
+        const token = match.split('=')[1];
+        const decoded = jwt.verify(token, JWT_SECRET);
+        if (decoded?.id) {
+          userId = decoded.id.toString();
+          socket.join(`user:${userId}`);
+          socket.join("community:feed");
+          userConnected(userId, socket.id);
+          io.emit("onlineUsers", getOnlineUsersCount());
+        }
+      }
+    }
+  } catch {
+    // Invalid / expired token — socket stays anonymous
+  }
+
+  socket.on("chat:join", (conversationId) => {
+    if (conversationId) socket.join(`chat:${conversationId}`);
+  });
+
+  registerMeetingSignaling(io, socket);
+
+  socket.on("identify", (payload) => {
+    const id = payload?.userId?.toString();
+    if (!id) return;
+    if (userId && userId !== id) {
+      socket.leave(`user:${userId}`);
+      userDisconnected(userId, socket.id);
+    }
+    userId = id;
+    socket.join(`user:${userId}`);
+    socket.join("community:feed");
+    userConnected(userId, socket.id);
+    io.emit("onlineUsers", getOnlineUsersCount());
+  });
+
+  socket.on("disconnect", () => {
+    console.log("User disconnected:", socket.id);
+    if (userId) {
+      userDisconnected(userId, socket.id);
+      io.emit("onlineUsers", getOnlineUsersCount());
+    }
+  });
+});
+
+// ── HTTP server ───────────────────────────────────────────────────────────────
+httpServer.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`Port ${port} is already in use.`);
+    process.exit(1);
+  }
+  throw err;
+});
+
+httpServer.listen(port, "0.0.0.0", () => {
+  console.log(`Server is running on port ${port}`);
+});
+
+// ── Error handlers (must be last) ─────────────────────────────────────────────
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+export { io };
