@@ -23,6 +23,7 @@ import {
   listFiles,
 } from "../services/DockerService.js";
 import { runCode, SUPPORTED_LANGUAGES } from "../services/CodeRunnerService.js";
+import { isRemoteExecutionConfigured, runCodeRemotely } from "../services/ExecutionClientService.js";
 import { runQuery } from "../services/SqlLabService.js";
 
 // ─── POST /api/labs/terminal/start ───────────────────────────────────────────
@@ -168,6 +169,11 @@ export const executeCode = catchAsync(async (req, res) => {
   }
 
   try {
+    if (isRemoteExecutionConfigured()) {
+      const { statusCode, result } = await runCodeRemotely(language, code, stdin);
+      return res.status(statusCode).json({ status: statusCode === 503 ? "error" : "success", data: result });
+    }
+
     const result = await runCode(language, code, stdin);
     res.status(200).json({ status: "success", data: result });
   } catch (err) {

@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
+    "execution-server": "node executionServer.js",
     "server": "npx nodemon server.js --legacy-watch --watch server.js --watch routes --watch controller --watch services --watch repositories --watch middleware --watch utils --watch Validators",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -12,18 +12,17 @@
 
 import Docker from "dockerode";
 
-const docker = new Docker({ socketPath: "/var/run/docker.sock" });
-
 import { resolvedImage } from "./DockerService.js";
 
-const TIMEOUT_MS = 10_000;
-const MAX_OUTPUT_CHARS = 20_000;
-const MAX_CODE_CHARS = 50_000;
+export const SANDBOX_IMAGE = "exam-sandbox:latest";
+export const TIMEOUT_MS = Number(process.env.CODE_RUNNER_TIMEOUT_MS || 10_000);
+export const MAX_OUTPUT_CHARS = Number(process.env.CODE_RUNNER_MAX_OUTPUT_CHARS || 20_000);
+export const MAX_CODE_CHARS = Number(process.env.CODE_RUNNER_MAX_CODE_CHARS || 50_000);
 
 // Each entry: the file the student's code is written to, and the shell
 // command used to build/run it. Kept as plain shell strings (not arrays)
 // so multi-step commands like "compile && run" are trivial to express.
-const LANGUAGE_CONFIG = {
+export const LANGUAGE_CONFIG = {
   python: {
     filename: "main.py",
     run: "python3 main.py",
@@ -50,21 +49,35 @@ const LANGUAGE_CONFIG = {
 
 export const SUPPORTED_LANGUAGES = Object.keys(LANGUAGE_CONFIG);
 
+export function validateCodeRequest(language, code) {
+  const config = LANGUAGE_CONFIG[language];
+  if (!config) {
+    return { ok: false, statusCode: 400, message: `Unsupported language: ${language}` };
+  }
+  if (typeof code !== "string" || code.length === 0) {
+    return { ok: false, statusCode: 400, message: "No code provided." };
+  }
+  if (code.length > MAX_CODE_CHARS) {
+    return { ok: false, statusCode: 413, message: "Code exceeds the maximum allowed length." };
+  }
+  return { ok: true };
+}
+
 /**
  * Run student code once, inside a fresh, network-less, resource-capped
  * container, and return captured output.
  * @returns {Promise<{ok: boolean, output: string}>}
  */
-export const runCode = async (language, code, stdin = "") => {
+export const runCode = async (language, code, stdin = "", options = {}) => {
   const config = LANGUAGE_CONFIG[language];
-  if (!config) throw new Error(`Unsupported language: ${language}`);
-  if (typeof code !== "string" || code.length === 0) {
-    return { ok: false, output: "No code provided." };
-  }
-  if (code.length > MAX_CODE_CHARS) {
-    return { ok: false, output: "Code exceeds the maximum allowed length." };
+  const validation = validateCodeRequest(language, code);
+  if (!validation.ok) {
+    if (!config) throw new Error(validation.message);
+    return { ok: false, output: validation.message, exitCode: -1, executionTime: 0 };
   }
 
+  const docker = options.docker || new Docker({ socketPath: process.env.DOCKER_SOCKET_PATH || "/var/run/docker.sock" });
+  const image = options.image || resolvedImage;
   const runDir = "/tmp/run";
   // Base64-encode the student's code so we never have to worry about
   // escaping quotes/backticks/newlines when building the shell command.
@@ -83,10 +96,10 @@ export const runCode = async (language, code, stdin = "") => {
     stdinSetup +
     `(${runWithStdin}) 2>&1`;
 
-  console.log("[CodeRunner DEBUG] lang:", language, "| image:", resolvedImage, "| script:", script);
+  console.log("[CodeRunner DEBUG] lang:", language, "| image:", image);
 
   const container = await docker.createContainer({
-    Image: resolvedImage,
+    Image: image,
     Cmd: ["bash", "-c", script],
     Tty: false, // keep stdout/stderr multiplexed so we can demux both streams below
     // ✅ FIX: Run as root to avoid "permission denied" errors.

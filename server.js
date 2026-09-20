@@ -128,8 +128,10 @@ connectDB()
     );
   });
 
-if (process.env.ENABLE_DOCKER_SANDBOX === "true") {
+if (process.env.ENABLE_DOCKER_SANDBOX === "true" && !process.env.EXECUTION_SERVER_URL) {
   await ensureSandboxImage();
+} else if (process.env.EXECUTION_SERVER_URL) {
+  console.log("Docker sandbox disabled on this backend; using remote execution server.");
 } else {
   console.log("Docker sandbox disabled.");
 }
