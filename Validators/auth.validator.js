@@ -16,6 +16,7 @@ export const registerSchema = z.object({
   password: strongPassword,
   deviceId: z.string().optional(),
   turnstileToken: z.string().optional(),
+  captchaToken: z.string().optional(),
 });
 
 export const loginSchema = z.object({
@@ -23,6 +24,7 @@ export const loginSchema = z.object({
   password: z.string().min(1, "Password is required"),
   deviceId: z.string().optional(),
   turnstileToken: z.string().optional(),
+  captchaToken: z.string().optional(),
 });
 
 export const googleAuthSchema = z.object({
@@ -42,6 +44,7 @@ export const resendCodeSchema = z.object({
 export const forgotPasswordSchema = z.object({
   email: z.string().trim().email("Invalid email address"),
   turnstileToken: z.string().optional(),
+  captchaToken: z.string().optional(),
 });
 
 export const resetPasswordSchema = z.object({

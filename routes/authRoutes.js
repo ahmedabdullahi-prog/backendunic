@@ -59,7 +59,7 @@ authRoutes.post("/verify-email", validate(verifyEmailSchema), verifyEmail);
 authRoutes.post("/resend-code", validate(resendCodeSchema), resendVerificationCode);
 
 /* ─── Password Management ────────────────────────────────────────────────── */
-authRoutes.post("/forgot-password", passwordResetLimiter, validate(forgotPasswordSchema), forgotPassword);
+authRoutes.post("/forgot-password", passwordResetLimiter, verifyTurnstile, validate(forgotPasswordSchema), forgotPassword);
 authRoutes.post("/reset-password", passwordResetLimiter, validate(resetPasswordSchema), resetPassword);
 authRoutes.put("/update-password", protect, validate(updatePasswordSchema), updatePassword);
 
