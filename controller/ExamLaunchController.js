@@ -10,12 +10,12 @@ import Registration from "../model/User.js";
 const generateLaunchToken = () => crypto.randomBytes(32).toString("hex");
 
 const getFrontendUrl = (req) => {
-  if (process.env.FRONTEND_URL) return process.env.FRONTEND_URL.replace(/\/$/, "");
+  if (process.env.FRONTEND_URL) return process.env.FRONTEND_URL.replace(/\/+$/, "");
   const host = req.get("host") || "";
   if (process.env.NODE_ENV !== "production" && /^(localhost|127\.0\.0\.1)(:3000)?$/.test(host)) {
     return "http://localhost:5173";
   }
-  return `${req.protocol}://${host}`;
+  return process.env.NODE_ENV === "production" ? "https://www.unicores.tech" : `${req.protocol}://${host}`;
 };
 
 export const createExamLaunchToken = catchAsync(async (req, res) => {

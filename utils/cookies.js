@@ -14,8 +14,9 @@ export const getAuthCookieOptions = (extra = {}, req = null) => {
   const secure = isProduction || explicitSecure || requestIsSecure;
   const sameSite = explicitSameSite || (secure ? "none" : "lax");
 
-  // Use explicit domain if configured, otherwise default to .unicores.site in production
-  const domain = process.env.COOKIE_DOMAIN?.trim() || (isProduction ? ".unicores.site" : undefined);
+  // Use explicit domain if configured (e.g. .unicores.tech if custom subdomain is used for backend).
+  // Leave undefined by default for cross-site host-only cookies (e.g. Render backend on .onrender.com).
+  const domain = process.env.COOKIE_DOMAIN?.trim() || undefined;
 
   const base = {
     httpOnly: true,
@@ -80,10 +81,8 @@ export const clearAuthCookies = (res, req = null) => {
 
   const possibleDomains = [
     baseOptions.domain,
-    ".unicores.site",
-    "unicores.site",
-    "api.unicores.site",
-    ".api.unicores.site",
+    ".unicores.tech",
+    "unicores.tech",
     undefined,
   ];
 

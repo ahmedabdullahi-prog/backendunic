@@ -16,13 +16,12 @@ import { buildSebPlist } from "../utils/Sebconfig.js";
 import crypto from "crypto";
 
 const getFrontendUrl = (req) => {
-  if (process.env.FRONTEND_URL) return process.env.FRONTEND_URL.replace(/\/$/, "");
+  if (process.env.FRONTEND_URL) return process.env.FRONTEND_URL.replace(/\/+$/, "");
   const host = (req.get("host") || "").split(":")[0];
-  // Any local API host → Vite default. Override with FRONTEND_URL if needed.
   if (process.env.NODE_ENV !== "production" && /^(localhost|127\.0\.0\.1)$/i.test(host)) {
     return "http://localhost:5173";
   }
-  return `${req.protocol}://${req.get("host")}`;
+  return process.env.NODE_ENV === "production" ? "https://www.unicores.tech" : `${req.protocol}://${req.get("host")}`;
 };
 
 const getBackendUrl = (req) => {

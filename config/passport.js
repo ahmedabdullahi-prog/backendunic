@@ -15,7 +15,7 @@ if (!googleClientID || !googleClientSecret) {
       {
         clientID: googleClientID,
         clientSecret: googleClientSecret,
-        callbackURL: `${process.env.SERVER_URL || "https://api.unicores.site"}/api/v1/auth/google/callback`,
+        callbackURL: process.env.GOOGLE_CALLBACK_URL || `${(process.env.SERVER_URL || "").replace(/\/+$/, "")}/api/v1/auth/google/callback`,
         userProfileURL: "https://www.googleapis.com/oauth2/v3/userinfo", // force current endpoint
       },
       async (_accessToken, _refreshToken, profile, done) => {

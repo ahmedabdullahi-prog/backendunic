@@ -35,13 +35,20 @@ const httpServer = createServer(app);
 
 
 // ── Allowed origins 
-const allowedOrigins = [
-   // Local development
+const defaultOrigins = [
+  "https://www.unicores.tech",
+  "https://unicores.tech",
   "http://localhost:5173",
   "http://127.0.0.1:5173"
 ];
 
+const envOrigins = [
+  process.env.FRONTEND_URL,
+  process.env.CLIENT_URL,
+  ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(",") : []),
+].filter(Boolean).map(url => url.trim().replace(/\/+$/, ""));
 
+const allowedOrigins = Array.from(new Set([...defaultOrigins, ...envOrigins]));
 
 dns.setServers([
   "8.8.8.8",
@@ -55,14 +62,12 @@ app.use(helmet({
 // ── CORS — must be before routes and cookieParser ─────────────────────────────
 // credentials: true is required for the browser to accept Set-Cookie from the API.
 // The origin function dynamically allows any origin in ALLOWED_ORIGINS so that
-// both localhost and 127.0.0.1 work during development without duplicating config.
+// both localhost and production work without duplicating config.
 app.use(cors({
   origin: (origin, callback) => {
-
     if (!origin || allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
-
     callback(new Error(`CORS: origin ${origin} is not allowed`));
   },
 
@@ -143,13 +148,12 @@ app.use("/uploads", express.static(path.resolve("uploads")));
 // ── Socket.IO ─────────────────────────────────────────────────────────────────
 const io = new Server(httpServer, {
   cors: {
-   origin: [
-  "https://unicores.site",
-  "https://www.unicores.site",
-  "https://unicore-frontend-82u2.vercel.app",
-  "http://localhost:5173",
-  "http://127.0.0.1:5173"
-],
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      callback(new Error(`Socket CORS: origin ${origin} is not allowed`));
+    },
     credentials: true
   }
 });

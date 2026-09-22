@@ -88,7 +88,7 @@ authRoutes.get(
   "/google/callback",
   (req, res, next) => {
     passport.authenticate("google", { session: false }, async (err, googleUser) => {
-      const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "https://unicores.site";
+      const clientUrl = (process.env.CLIENT_URL || process.env.FRONTEND_URL || "https://www.unicores.tech").replace(/\/+$/, "");
 
       if (err || !googleUser) {
         const msg = encodeURIComponent(err?.message || "Authentication failed");
