@@ -507,7 +507,7 @@ export const updateUser = async (id, payload) => {
     payload.password = await bcrypt.hash(payload.password, 12);
   }
 
-  const user = await User.findByIdAndUpdate(id, payload, { new: true, runValidators: true });
+  const user = await User.findByIdAndUpdate(id, payload, { returnDocument: "after", runValidators: true });
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
   return user;
 };
@@ -527,7 +527,7 @@ export const updateUserRole = async (id, role, requestingAdminId) => {
   const validRole = await Role.findOne({ name: clean });
   if (!validRole) throw Object.assign(new Error("Invalid role"), { statusCode: 400 });
 
-  const user = await User.findByIdAndUpdate(id, { role: clean }, { new: true });
+  const user = await User.findByIdAndUpdate(id, { role: clean }, { returnDocument: "after" });
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
   return user;
 };
@@ -560,14 +560,14 @@ export const updateUserStatus = async (id, status, requestingAdminId, reason) =>
   const user = await User.findByIdAndUpdate(
     id,
     { accountStatus: status, status, statusReason: reason || undefined },
-    { new: true }
+    { returnDocument: "after" }
   );
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
   return user;
 };
 
 export const updateUserUniversityVerification = async (id, universityVerified) => {
-  const user = await User.findByIdAndUpdate(id, { isUniversityVerified: !!universityVerified }, { new: true });
+  const user = await User.findByIdAndUpdate(id, { isUniversityVerified: !!universityVerified }, { returnDocument: "after" });
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
   return user;
 };
@@ -668,7 +668,7 @@ export const createUniversityStudent = (data) => Registry.create(data);
 export const updateUniversityStudent = async (id, data) => {
   // Block direct edits to claim state through this endpoint — use unlinkRegistry instead.
   const { isClaimed, claimedBy, ...safeData } = data;
-  const row = await Registry.findByIdAndUpdate(id, safeData, { new: true, runValidators: true });
+  const row = await Registry.findByIdAndUpdate(id, safeData, { returnDocument: "after", runValidators: true });
   if (!row) throw Object.assign(new Error("Record not found"), { statusCode: 404 });
   return row;
 };
@@ -805,7 +805,7 @@ export const cancelReservation = async (id, reason) => {
   const r = await Reservation.findByIdAndUpdate(
     id,
     { status: "cancelled", cancelReason: reason },
-    { new: true }
+    { returnDocument: "after" }
   ).populate("user", "fullName name email studentId").populate("seat", "seatNumber zone floor");
   if (!r) throw Object.assign(new Error("Reservation not found"), { statusCode: 404 });
   return r;
@@ -815,7 +815,7 @@ export const markNoShow = async (id) => {
   const r = await Reservation.findByIdAndUpdate(
     id,
     { status: "no_show", cancelledAt: new Date(), cancelReason: "no_show" },
-    { new: true }
+    { returnDocument: "after" }
   ).populate("user", "fullName name email studentId").populate("seat", "seatNumber zone floor");
   if (!r) throw Object.assign(new Error("Reservation not found"), { statusCode: 404 });
 
@@ -1107,7 +1107,7 @@ export const listSeats = async (query) => {
 export const createSeat = (data) => Seat.create(data);
 
 export const updateSeat = async (id, data) => {
-  const seat = await Seat.findByIdAndUpdate(id, data, { new: true, runValidators: true });
+  const seat = await Seat.findByIdAndUpdate(id, data, { returnDocument: "after", runValidators: true });
   if (!seat) throw Object.assign(new Error("Seat not found"), { statusCode: 404 });
   return seat;
 };
@@ -1119,7 +1119,7 @@ export const deleteSeat = async (id) => {
 };
 
 export const updateSeatStatus = async (id, status) => {
-  const seat = await Seat.findByIdAndUpdate(id, { status }, { new: true });
+  const seat = await Seat.findByIdAndUpdate(id, { status }, { returnDocument: "after" });
   if (!seat) throw Object.assign(new Error("Seat not found"), { statusCode: 404 });
   return seat;
 };
@@ -1233,7 +1233,7 @@ export const updateBook = async (id, data, files) => {
     data.ebookFile = { publicId: result.public_id, resourceType: result.resource_type };
   }
 
-  const book = await Book.findByIdAndUpdate(id, data, { new: true, runValidators: true });
+  const book = await Book.findByIdAndUpdate(id, data, { returnDocument: "after", runValidators: true });
   return book;
 };
 
@@ -1260,7 +1260,7 @@ export const listBookReservations = async (query) => {
 };
 
 export const updateBookReservationStatus = async (id, status) => {
-  const r = await Borrow.findByIdAndUpdate(id, { status }, { new: true });
+  const r = await Borrow.findByIdAndUpdate(id, { status }, { returnDocument: "after" });
   if (!r) throw Object.assign(new Error("Reservation not found"), { statusCode: 404 });
   return r;
 };

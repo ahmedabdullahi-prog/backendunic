@@ -4,9 +4,8 @@ import chalk from "chalk";
 
 /**
  * Connect to MongoDB.
- * If this fails, API routes that touch User/Book/etc. throw:
- *   "Operation `users.findOne()` buffering timed out after 10000ms"
- * because Mongoose queues queries until a connection exists.
+ * Startup waits for this connection so the server cannot accept database
+ * requests while Mongoose is still buffering operations.
  */
 export async function connectDB() {
   if (!db) {
@@ -38,7 +37,7 @@ export async function connectDB() {
         "\n Fix checklist:\n" +
           "  1. Atlas → Network Access → add your current IP (or 0.0.0.0/0 for local/dev)\n" +
           "  2. Atlas → Database → confirm the cluster is not PAUSED\n" +
-          "  3. Copy a fresh connection string into Backend/.env as DATABASEURL\n" +
+          "  3. Set DATABASEURL in Backend/.env or the workspace-root .env\n" +
           "  4. Prefer mongodb+srv://... from the Atlas UI Connect button\n" +
           "  5. Restart the backend after fixing\n"
       )

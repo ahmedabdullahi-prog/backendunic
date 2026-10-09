@@ -532,7 +532,7 @@ export const reportPost = async (req, res) => {
     await PostReport.findOneAndUpdate(
       { post: post._id, reportedBy: req.user._id },
       { reason: reason.trim(), category, status: "pending" },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     );
 
     if (post.status === "active") {

@@ -71,7 +71,7 @@ export const updateQuestion = catchAsync(async (req, res) => {
   const question = await QuestionBank.findOneAndUpdate(
     { _id: id, teacherId },
     { $set: req.body },
-    { new: true, runValidators: true }
+    { returnDocument: "after", runValidators: true }
   );
   if (!question) throw new AppError("Question not found", 404);
   res.json({ status: "success", data: { question } });
@@ -84,7 +84,7 @@ export const archiveQuestion = catchAsync(async (req, res) => {
   const question = await QuestionBank.findOneAndUpdate(
     { _id: id, teacherId },
     { $set: { isArchived: true } },
-    { new: true }
+    { returnDocument: "after" }
   );
   if (!question) throw new AppError("Question not found", 404);
   res.json({ status: "success", message: "Question archived" });

@@ -296,7 +296,7 @@ RoleSchema.statics.seedDefaults = async function () {
   for (const seed of seeds) {
     await this.findOneAndUpdate({ name: seed.name }, seed, {
       upsert: true,
-      new: true,
+      returnDocument: "after",
       setDefaultsOnInsert: true,
     });
   }

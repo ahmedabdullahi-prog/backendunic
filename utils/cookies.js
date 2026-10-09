@@ -11,12 +11,27 @@ export const REFRESH_TOKEN_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
  */
 export const getAuthCookieOptions = (extra = {}, req = null) => {
   const requestIsSecure = Boolean(req?.secure || req?.headers?.["x-forwarded-proto"]?.includes("https"));
-  const secure = isProduction || explicitSecure || requestIsSecure;
+  const requestHost = (req?.headers?.["x-forwarded-host"] || req?.headers?.host || "")
+    .split(",")[0]
+    .trim()
+    .replace(/:\d+$/, "")
+    .toLowerCase();
+  const isLocalRequest = ["localhost", "127.0.0.1", "::1"].includes(requestHost);
+  const secure = isLocalRequest
+    ? requestIsSecure
+    : isProduction || explicitSecure || requestIsSecure;
   const sameSite = explicitSameSite || (secure ? "none" : "lax");
+  let domain;
 
-  // Use explicit domain if configured (e.g. .unicores.tech if custom subdomain is used for backend).
-  // Leave undefined by default for cross-site host-only cookies (e.g. Render backend on .onrender.com).
-  const domain = process.env.COOKIE_DOMAIN?.trim() || undefined;
+  if (isProduction && !isLocalRequest) {
+    domain = process.env.COOKIE_DOMAIN?.trim() || undefined;
+    if (!domain && process.env.SERVER_URL) {
+      const serverHost = new URL(process.env.SERVER_URL).hostname.toLowerCase();
+      domain = [".unicores.tech", ".unicores.site"].find(
+        (candidate) => serverHost === candidate.slice(1) || serverHost.endsWith(candidate)
+      );
+    }
+  }
 
   const base = {
     httpOnly: true,
@@ -73,30 +88,9 @@ export const setAuthCookies = (res, accessToken, refreshToken, req = null) => {
   setRefreshTokenCookie(res, refreshToken, req);
 };
 
-/**
- * Clear auth cookies across all possible domain scopes (logout only)
- */
+/** Clear cookies using the same scope attributes used when setting them. */
 export const clearAuthCookies = (res, req = null) => {
-  const baseOptions = getAuthCookieOptions({}, req);
-
-  const possibleDomains = [
-    baseOptions.domain,
-    ".unicores.tech",
-    "unicores.tech",
-    undefined,
-  ];
-
-  const uniqueDomains = Array.from(new Set(possibleDomains));
-
-  uniqueDomains.forEach((domain) => {
-    const opts = { ...baseOptions };
-    if (domain) {
-      opts.domain = domain;
-    } else {
-      delete opts.domain;
-    }
-
-    res.clearCookie("refreshToken", opts);
-    res.clearCookie("accessToken", opts);
-  });
+  const options = getAuthCookieOptions({}, req);
+  res.clearCookie("refreshToken", options);
+  res.clearCookie("accessToken", options);
 };

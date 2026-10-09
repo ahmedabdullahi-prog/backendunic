@@ -76,7 +76,7 @@ export const updateProfileSettings = async (req, res) => {
       update.photoPublicId = req.file.filename;
     }
 
-    const user = await User.findByIdAndUpdate(req.user._id, update, { new: true })
+    const user = await User.findByIdAndUpdate(req.user._id, update, { returnDocument: "after" })
       .select("name email phone displayName avatar photo photoPublicId role department universityId studentId semester bio skills preferredLanguage isUniversityVerified universityVerified provider googleId");
 
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
@@ -100,7 +100,7 @@ export const updateNotificationSettings = async (req, res) => {
           groupPosts, commentsReplies, newMessages, meetingReminders, assignmentNotifications,
         },
       },
-      { new: true }
+      { returnDocument: "after" }
     ).select("notificationPrefs");
 
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
@@ -121,7 +121,7 @@ export const updatePrivacySettings = async (req, res) => {
     const user = await User.findByIdAndUpdate(
       req.user._id,
       { privacyPrefs: { showOnlineStatus, allowMessagesFrom } },
-      { new: true }
+      { returnDocument: "after" }
     ).select("privacyPrefs");
 
     if (!user) return res.status(404).json({ success: false, message: "User not found" });

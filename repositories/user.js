@@ -39,7 +39,7 @@ export const userRepository = {
    * Update user document by ID
    */
   updateById: (id, data) =>
-    User.findByIdAndUpdate(id, data, { new: true }),
+    User.findByIdAndUpdate(id, data, { returnDocument: "after" }),
 
   /**
    * Save an already-fetched user document

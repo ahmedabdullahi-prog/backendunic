@@ -169,7 +169,7 @@ publicBookRouter.put("/:id/progress", protect, async (req, res) => {
                 $inc: { timeSpent: timeSpent ?? 0 },
                 $setOnInsert: { userId: req.user._id, bookId: req.params.id },
             },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: "after" }
         );
         res.json({ data: progress });
     } catch (err) { res.status(500).json({ message: err.message }); }
@@ -202,7 +202,7 @@ publicBookRouter.post("/:id/bookmarks", protect, async (req, res) => {
         const bm = await Bookmark.findOneAndUpdate(
             { userId: req.user._id, bookId: req.params.id, page },
             { $set: { note } },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: "after" }
         );
         res.status(201).json({ data: bm });
     } catch (err) { res.status(500).json({ message: err.message }); }
@@ -243,7 +243,7 @@ publicBookRouter.put("/:id/notes/:page", protect, async (req, res) => {
         const note = await Note.findOneAndUpdate(
             { userId: req.user._id, bookId: req.params.id, page: Number(req.params.page) },
             { $set: { text: text.trim() } },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: "after" }
         );
         res.json({ data: note });
     } catch (err) { res.status(500).json({ message: err.message }); }

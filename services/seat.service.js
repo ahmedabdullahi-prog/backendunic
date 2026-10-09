@@ -147,7 +147,7 @@ export const createSeatService = async (data) => {
 // ─────────────────────────────────────────────
 export const updateSeatService = async (id, data) => {
   return await Seat.findByIdAndUpdate(id, data, {
-    new: true,
+    returnDocument: "after",
     runValidators: true,
   });
 };

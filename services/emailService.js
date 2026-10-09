@@ -78,7 +78,7 @@ export async function sendEmail({ to, subject, html, text }) {
   const t = getTransporter();
 
   if (!t) {
-    console.warn(`[SMTP] Skipped sending email to ${to} ("${subject}") — SMTP environment variables are incomplete.`);
+    console.warn("[SMTP] Email delivery skipped because SMTP configuration is incomplete.");
     return { skipped: true, reason: "smtp-not-configured" };
   }
 
@@ -103,10 +103,10 @@ export async function sendEmail({ to, subject, html, text }) {
         to,
       },
     });
-    console.log(`[SMTP] ✅ Email sent to ${to} | Subject: "${subject}" | messageId: ${result.messageId}`);
+    console.log(`[SMTP] Email sent. messageId: ${result.messageId}`);
     return result;
   } catch (error) {
-    console.error(`[SMTP] ❌ Failed to send email to ${to}:`, error?.message || error);
+    console.error(`[SMTP] Email delivery failed (code: ${error?.code || "unknown"}).`);
     throw error;
   }
 }
