@@ -1,3 +1,5 @@
 node_modules
 .env
 uploads
+# Prevents the Docker image tag (used as a bare filename by an old tooling bug) from being re-tracked
+exam-sandbox:latest

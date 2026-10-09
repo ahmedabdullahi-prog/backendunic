@@ -33,7 +33,23 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: node-app
-          path: .
+          path: |
+            .
+            !node_modules/
+            !.git/
+            !uploads/
+            !tests/
+            !exam-sandbox:latest
+            !seed*.js
+            !temp*.mjs
+            !temp_*.mjs
+            !debug/
+            !test-run2.js
+            !test-upload.js
+            !testEmailSender.js
+            !testVerificationEmail.js
+            !seeteacherdata.js
+            !seat.js
 
   deploy:
     runs-on: ubuntu-latest
@@ -47,7 +63,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: node-app
-      
+
       - name: Login to Azure
         uses: azure/login@v2
         with:
@@ -62,4 +78,3 @@ jobs:
           app-name: 'unicore-api-2026'
           slot-name: 'Production'
           package: .
-          
