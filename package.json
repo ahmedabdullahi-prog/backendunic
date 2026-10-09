@@ -18,6 +18,7 @@
     "seed:seat": "node seat.js"
   },
   "dependencies": {
+    "@azure/identity": "^4.13.3",
     "@emailjs/nodejs": "^5.0.2",
     "@getbrevo/brevo": "^6.0.2",
     "@vitalets/google-translate-api": "^9.2.1",

@@ -10,6 +10,7 @@
 //   GET  /api/labs/sessions            (admin only)
 //   POST /api/labs/code/run            (now REAL execution — see below)
 
+import { v4 as uuidv4 } from "uuid";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
 import Submission from "../model/Submission.js";
@@ -24,6 +25,7 @@ import {
 } from "../services/DockerService.js";
 import { runCode, SUPPORTED_LANGUAGES } from "../services/CodeRunnerService.js";
 import { isRemoteExecutionConfigured, runCodeRemotely } from "../services/ExecutionClientService.js";
+import { isAzureSessionsConfigured, runPythonInAzureSession } from "../services/AzureSessionsService.js";
 import { runQuery } from "../services/SqlLabService.js";
 
 // ─── POST /api/labs/terminal/start ───────────────────────────────────────────
@@ -169,11 +171,31 @@ export const executeCode = catchAsync(async (req, res) => {
   }
 
   try {
+    // 1. Python execution via Azure Container Apps Dynamic Sessions pool
+    if (language === "python" && isAzureSessionsConfigured()) {
+      try {
+        // Enforce state isolation: use explicit session ID if requested by caller,
+        // otherwise generate a unique per-execution ID (${studentId}-${uuid})
+        // to guarantee zero state or variable leakage between student runs.
+        const sessionIdentifier = req.body.sessionId
+          ? `${studentId}-${req.body.sessionId}`
+          : `${studentId}-${uuidv4().slice(0, 8)}`;
+
+        const result = await runPythonInAzureSession(sessionIdentifier, code);
+        return res.status(200).json({ status: "success", data: result });
+      } catch (azureErr) {
+        console.error("[LabController] Azure Sessions failed, attempting fallback:", azureErr.message);
+        // Fall back to remote or local sandbox if Azure sessions encountered infrastructure/auth error
+      }
+    }
+
+    // 2. Multi-language remote execution bridge (if configured)
     if (isRemoteExecutionConfigured()) {
       const { statusCode, result } = await runCodeRemotely(language, code, stdin);
       return res.status(statusCode).json({ status: statusCode === 503 ? "error" : "success", data: result });
     }
 
+    // 3. Local Docker sandbox fallback
     const result = await runCode(language, code, stdin);
     res.status(200).json({ status: "success", data: result });
   } catch (err) {
