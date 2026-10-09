@@ -132,7 +132,7 @@ export const markAsRead = async (req, res) => {
     const delivery = await NotificationDelivery.findOneAndUpdate(
       { _id: req.params.id, userId: req.user._id },
       { isRead: true, readAt: new Date() },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!delivery) return res.status(404).json({ message: "Notification not found" });
     _pushCount(req.user._id);
@@ -150,7 +150,7 @@ export const markAsUnread = async (req, res) => {
     const delivery = await NotificationDelivery.findOneAndUpdate(
       { _id: req.params.id, userId: req.user._id },
       { isRead: false, readAt: null },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!delivery) return res.status(404).json({ message: "Notification not found" });
     _pushCount(req.user._id);
@@ -184,7 +184,7 @@ export const dismissNotification = async (req, res) => {
     const delivery = await NotificationDelivery.findOneAndUpdate(
       { _id: req.params.id, userId: req.user._id },
       { dismissed: true, dismissedAt: new Date(), isRead: true, readAt: new Date() },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (!delivery) return res.status(404).json({ message: "Notification not found" });
     _pushCount(req.user._id);

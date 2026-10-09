@@ -20,7 +20,7 @@ export const updateRubric = catchAsync(async (req, res) => {
   const rubric = await Rubric.findOneAndUpdate(
     { _id: id, teacherId },
     { $set: req.body },
-    { new: true, runValidators: true }
+    { returnDocument: "after", runValidators: true }
   );
   if (!rubric) throw new AppError("Rubric not found", 404);
   res.json({ status: "success", data: { rubric } });

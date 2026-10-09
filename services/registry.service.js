@@ -155,7 +155,7 @@ export const registryService = {
 
       const existingTeacher = await Teacher.findOne({ registryId: registryEntry._id });
       if (existingTeacher) {
-        await Teacher.findByIdAndUpdate(existingTeacher._id, teacherData, { new: true, runValidators: true });
+        await Teacher.findByIdAndUpdate(existingTeacher._id, teacherData, { returnDocument: "after", runValidators: true });
       } else {
         await Teacher.create({
           ...teacherData,

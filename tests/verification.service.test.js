@@ -49,25 +49,29 @@ describe("verificationService.sendVerificationOTP", () => {
     vi.restoreAllMocks();
   });
 
-  it("logs a fallback OTP when email delivery fails", async () => {
+  it("does not expose the verification code when email delivery fails", async () => {
     const user = {
       _id: "user-1",
       email: "demo@example.com",
       name: "Demo User",
       emailVerified: false,
       isVerified: false,
+      save: vi.fn().mockResolvedValue(true),
     };
 
     findByEmail.mockResolvedValue(user);
 
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => { });
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => { });
+    vi.spyOn(verificationService, "generateOTP").mockReturnValue("246810");
 
     await expect(verificationService.sendVerificationOTP("user-1", "demo@example.com")).resolves.toBeUndefined();
 
     expect(findByEmail).toHaveBeenCalledWith("demo@example.com");
-    expect(warnSpy).toHaveBeenCalled();
-    expect(errorSpy).toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith("[sendVerificationOTP] Verification code was not delivered.");
+    expect(errorSpy).toHaveBeenCalledWith("[sendVerificationOTP] Email delivery failed.");
+    const logOutput = [...warnSpy.mock.calls, ...errorSpy.mock.calls].flat().join(" ");
+    expect(logOutput).not.toContain("246810");
   });
 
   it("sends a structured verification email with HTML and text content", async () => {
@@ -77,6 +81,7 @@ describe("verificationService.sendVerificationOTP", () => {
       name: "Demo User",
       emailVerified: false,
       isVerified: false,
+      save: vi.fn().mockResolvedValue(true),
     };
 
     findByEmail.mockResolvedValue(user);

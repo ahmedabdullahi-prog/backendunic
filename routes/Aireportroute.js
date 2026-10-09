@@ -360,6 +360,7 @@ Airouter.post("/report-chat", async (req, res) => {
 
     const aiResponse = await fetch("https://router.huggingface.co/v1/chat/completions", {
       method:  "POST",
+      signal: AbortSignal.timeout(20_000),
       headers: {
         Authorization:  `Bearer ${process.env.HF_TOKEN}`,
         "Content-Type": "application/json",

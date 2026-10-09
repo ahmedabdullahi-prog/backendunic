@@ -51,7 +51,7 @@ export const updateDesign = async (req, res) => {
     const { id } = req.params;
     const updateData = req.body;
     
-    const design = await Design.findByIdAndUpdate(id, updateData, { new: true });
+    const design = await Design.findByIdAndUpdate(id, updateData, { returnDocument: "after" });
     if (!design) return res.status(404).json({ error: "Design not found" });
     
     res.status(200).json(design);

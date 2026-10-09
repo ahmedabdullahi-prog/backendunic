@@ -58,8 +58,8 @@ export const verificationService = {
         text: `Your verification code is: ${otp}. It expires in 15 minutes.`,
       });
     } catch (err) {
-      console.error("[sendVerificationOTP] Email send failed:", err?.message || err);
-      console.warn(`[sendVerificationOTP] OTP code for ${email || user.email}: ${otp}`);
+      console.error("[sendVerificationOTP] Email delivery failed.");
+      console.warn("[sendVerificationOTP] Verification code was not delivered.");
     }
   },
 

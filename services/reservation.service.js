@@ -209,17 +209,15 @@ const assertUserEligible = (user) => {
 // for any flow (e.g. a kiosk) that wants to check authenticity before
 // hitting the DB at all.
 // ─────────────────────────────
-const QR_SIGNING_SECRET =
-  process.env.QR_SIGNING_SECRET ||
-  (() => {
-    console.warn(
-      "⚠️  [Reservation] QR_SIGNING_SECRET is not set — falling back to an " +
-      "in-memory secret. QR signatures will stop validating on every " +
-      "restart/deploy. Set QR_SIGNING_SECRET in your environment for " +
-      "production."
-    );
-    return crypto.randomBytes(32).toString("hex");
-  })();
+const configuredQrSigningSecret = process.env.QR_SIGNING_SECRET?.trim();
+if (!configuredQrSigningSecret && process.env.NODE_ENV === "production") {
+  throw new Error("QR_SIGNING_SECRET must be configured in production.");
+}
+
+const QR_SIGNING_SECRET = configuredQrSigningSecret || crypto.randomBytes(32).toString("hex");
+if (!configuredQrSigningSecret) {
+  console.warn("[Reservation] QR_SIGNING_SECRET is unset; QR signatures will not survive a restart.");
+}
 
 const generateSecureQrToken = () => {
   const random = crypto.randomBytes(32).toString("hex"); // 256-bit

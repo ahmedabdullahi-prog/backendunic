@@ -17,7 +17,7 @@ import { Server } from 'socket.io';
 import { initializeSocketEmitter } from './socket/socketEmitter.js';
 import jwt from 'jsonwebtoken';
 import { JWT_SECRET } from './config/config.js';
-import { startReservationCron } from "./services/reminderCron.js";
+import { startReservationCron, stopReservationCron } from "./services/reminderCron.js";
 import { getOnlineUsersCount, userConnected, userDisconnected } from './services/OnlineUser.js';
 import { ensureSandboxImage } from './services/DockerService.js';
 import { registerMeetingSignaling } from './socket/meetingSignaling.js';
@@ -25,7 +25,7 @@ import seatRoutes from './routes/seatsRoutes.js';
 import adminRoutes from './routes/admin.js';
 import dns from "dns";
 import mongoose from "mongoose";
-import "./config/redis.js"; // connects on import (top-level await inside)
+import redisClient from "./config/redis.js";
 
 import { DateTime } from "luxon";
 
@@ -116,22 +116,29 @@ app.use(hpp());
 // ── Trust proxy (needed for rate limiters behind Nginx / Vite proxy) ──────────
 app.set('trust proxy', 1);
 
-// ── DB + cron ─────────────────────────────────────────────────────────────────
-connectDB()
-  .then(async () => {
-    try {
-      await Role.seedDefaults();
-    } catch (err) {
-      console.error("Failed to seed default roles:", err.message);
+app.use((req, res, next) => {
+  const startedAt = process.hrtime.bigint();
+  res.once("finish", () => {
+    const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
+    if (elapsedMs >= 1000) {
+      const route = req.route?.path ? `${req.baseUrl}${req.route.path}` : "unmatched";
+      console.warn(`[slow-request] ${req.method} ${route} ${res.statusCode} ${elapsedMs.toFixed(1)}ms`);
     }
-    startReservationCron();
-  })
-  .catch((err) => {
-    console.error("Failed to connect to DB:", err.message);
-    console.error(
-      "Server is running WITHOUT MongoDB — login/API will fail with buffering timeouts until DB is reachable."
-    );
   });
+  next();
+});
+
+const healthResponse = (_req, res) => res.status(200).json({ success: true, status: "ok" });
+app.get(["/health", "/api/health", "/api/v1/health"], healthResponse);
+
+// ── DB + cron ─────────────────────────────────────────────────────────────────
+await connectDB();
+try {
+  await Role.seedDefaults();
+} catch (err) {
+  console.error("Failed to seed default roles:", err.message);
+}
+startReservationCron();
 
 if (process.env.ENABLE_DOCKER_SANDBOX === "true" && !process.env.EXECUTION_SERVER_URL) {
   await ensureSandboxImage();
@@ -230,6 +237,22 @@ httpServer.on('error', (err) => {
 httpServer.listen(port, "0.0.0.0", () => {
   console.log(`Server is running on port ${port}`);
 });
+
+const shutdown = async (signal) => {
+  console.log(`Received ${signal}; shutting down gracefully.`);
+  stopReservationCron();
+  try {
+    await new Promise((resolve) => io.close(resolve));
+    if (redisClient.isOpen) await redisClient.quit();
+    await mongoose.disconnect();
+  } catch (err) {
+    console.error("Graceful shutdown failed:", err.message);
+    process.exitCode = 1;
+  }
+};
+
+process.once("SIGINT", () => void shutdown("SIGINT"));
+process.once("SIGTERM", () => void shutdown("SIGTERM"));
 
 // ── Error handlers (must be last) ─────────────────────────────────────────────
 app.use(notFoundHandler);

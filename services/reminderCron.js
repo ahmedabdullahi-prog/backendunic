@@ -20,13 +20,14 @@ import { socketEmitter } from "../socket/socketEmitter.js";
 import { updateReservationStatus } from "./reservation.service.js";
 
 let cronStarted = false;
+let reservationCronTask = null;
 
 const releaseSeat = async (seatId) => {
   if (!seatId) return;
   const seat = await Seat.findByIdAndUpdate(
     seatId,
     { status: "available", isReserved: false, currentReservation: null },
-    { new: true }
+    { returnDocument: "after" }
   );
   if (seat) socketEmitter.emitSeatUpdated(seat);
 };
@@ -155,7 +156,7 @@ export const startReservationCron = () => {
   cronStarted = true;
   console.log("📅 Reservation + borrow reminder cron running...");
 
-  cron.schedule("* * * * *", async () => {
+  reservationCronTask = cron.schedule("* * * * *", async () => {
     const now = new Date();
 
     try {
@@ -241,7 +242,7 @@ export const startReservationCron = () => {
         const updated = await Reservation.findByIdAndUpdate(
           r._id,
           { status: "no_show", cancelledAt: now },
-          { new: true }
+          { returnDocument: "after" }
         ).populate("seat");
 
         await releaseSeat(r.seat?._id ?? r.seat);
@@ -306,7 +307,7 @@ export const startReservationCron = () => {
         const updated = await Reservation.findByIdAndUpdate(
           r._id,
           { status: "completed", checkedOutAt: now },
-          { new: true }
+          { returnDocument: "after" }
         );
         await releaseSeat(r.seat?._id ?? r.seat);
         if (updated) socketEmitter.emitReservationUpdated(updated);
@@ -317,4 +318,11 @@ export const startReservationCron = () => {
   });
 };
 
-export default { startReservationCron };
+export const stopReservationCron = () => {
+  if (!reservationCronTask) return;
+  reservationCronTask.stop();
+  reservationCronTask = null;
+  cronStarted = false;
+};
+
+export default { startReservationCron, stopReservationCron };

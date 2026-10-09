@@ -62,6 +62,7 @@ Airoutes.post("/chat", protect, async (req, res) => {
 
     const geminiRes = await fetch(`${GEMINI_URL}?key=${process.env.GEMINI_API_KEY}`, {
       method:  "POST",
+      signal: AbortSignal.timeout(20_000),
       headers: { "Content-Type": "application/json" },
       body:    JSON.stringify(body),
     });
