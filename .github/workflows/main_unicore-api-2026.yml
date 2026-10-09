@@ -39,7 +39,8 @@ jobs:
             !.git/
             !uploads/
             !tests/
-            !exam-sandbox:latest
+            !*firebase-adminsdk*.json
+            !*.json.key
             !seed*.js
             !temp*.mjs
             !temp_*.mjs
