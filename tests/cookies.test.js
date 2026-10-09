@@ -31,8 +31,7 @@ describe('auth cookie configuration', () => {
 
   it('uses the shared production domain by default in production', async () => {
     process.env.NODE_ENV = 'production';
-    process.env.SERVER_URL = 'https://api.unicores.site';
-
+process.env.SERVER_URL = 'https://api.unicores.tech';
     const { setAuthCookies } = await import('../utils/cookies.js');
 
     const res = {
@@ -44,8 +43,7 @@ describe('auth cookie configuration', () => {
 
     const refreshCookieCall = res.cookie.mock.calls.find(([name]) => name === 'refreshToken');
     const [, , options] = refreshCookieCall;
-    expect(options.domain).toBe('.unicores.site');
-  });
+expect(options.domain).toBe('.unicores.tech');  });
 
   it('sets both accessToken and refreshToken cookies for the browser session', async () => {
     process.env.NODE_ENV = 'production';
