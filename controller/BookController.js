@@ -1,3 +1,4 @@
+import fs from "fs";
 import Book from "../model/Book.js";
 import { AppError } from "../utils/AppError.js";
 import {
@@ -23,13 +24,23 @@ const uploadIncomingFiles = async (files) => {
   const result = {};
 
   if (files?.coverImage?.[0]) {
-    const r = await uploadCoverImage(files.coverImage[0].buffer);
-    result.coverImage = { url: r.secure_url, publicId: r.public_id };
+    const f = files.coverImage[0];
+    const buf = f.buffer || (f.path ? fs.readFileSync(f.path) : null);
+    if (buf) {
+      const r = await uploadCoverImage(buf);
+      result.coverImage = { url: r.secure_url, publicId: r.public_id };
+    }
+    if (f.path) fs.unlink(f.path, () => {});
   }
 
   if (files?.ebookFile?.[0]) {
-    const r = await uploadEbookFile(files.ebookFile[0].buffer);
-    result.ebookFile = { publicId: r.public_id, resourceType: r.resource_type };
+    const f = files.ebookFile[0];
+    const buf = f.buffer || (f.path ? fs.readFileSync(f.path) : null);
+    if (buf) {
+      const r = await uploadEbookFile(buf);
+      result.ebookFile = { publicId: r.public_id, resourceType: r.resource_type };
+    }
+    if (f.path) fs.unlink(f.path, () => {});
   }
 
   return result;
@@ -352,9 +363,9 @@ export const readEbook = async (req, res, next) => {
   try {
     // IMPORTANT: university verification must be enforced here, not only in
     // the frontend hook — otherwise a direct API call bypasses it entirely.
-  if (!req.user?.isUniversityVerified && req.user?.role !== "admin") {
-  return next(new AppError("University verification required", 403));
-}
+    if (!req.user?.isUniversityVerified && req.user?.role !== "admin") {
+      return next(new AppError("University verification required", 403));
+    }
     const book = await Book.findOne({
       _id: req.params.id,
       status: "active",
@@ -364,7 +375,7 @@ export const readEbook = async (req, res, next) => {
     if (!book) return next(new AppError("Book not found", 404));
     if (!book.ebookFile?.publicId) return next(new AppError("No PDF available for this book", 404));
 
-    const signedUrl = getSignedEbookUrl(book.ebookFile.publicId, { expiresInSeconds: 60 });
+    const signedUrl = getSignedEbookUrl(book.ebookFile.publicId, { expiresInSeconds: 120 });
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader(
@@ -374,11 +385,28 @@ export const readEbook = async (req, res, next) => {
     // Never let the browser or a CDN cache the private stream
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
 
+    const options = {};
+    if (req.headers.range) {
+      options.headers = { range: req.headers.range };
+    }
+
     const https = await import("https");
-    https.get(signedUrl, (upstream) => {
-      if (upstream.statusCode !== 200) {
+    https.get(signedUrl, options, (upstream) => {
+      if (upstream.statusCode !== 200 && upstream.statusCode !== 206) {
         return next(new AppError(`File not found on storage (HTTP ${upstream.statusCode})`, 404));
       }
+
+      res.status(upstream.statusCode);
+      if (upstream.headers["content-length"]) {
+        res.setHeader("Content-Length", upstream.headers["content-length"]);
+      }
+      if (upstream.headers["content-range"]) {
+        res.setHeader("Content-Range", upstream.headers["content-range"]);
+      }
+      if (upstream.headers["accept-ranges"]) {
+        res.setHeader("Accept-Ranges", upstream.headers["accept-ranges"]);
+      }
+
       upstream.pipe(res);
     }).on("error", (err) => {
       console.error("Error fetching PDF from Cloudinary:", err);

@@ -5,7 +5,7 @@
 // npm install streamifier   (if not already installed)
 
 import streamifier from "streamifier";
-import { v2 as cloudinary } from "cloudinary";
+import cloudinary from "../config/cloudinary.js";
 /**
  * Upload a buffer (from multer memoryStorage) to Cloudinary.
  * @param {Buffer} buffer
