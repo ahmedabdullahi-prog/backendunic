@@ -31,11 +31,7 @@ export const passwordService = {
     }
 
     if (user.provider === "google" || user.googleId) {
-      return {
-        sent: false,
-        googleAccount: true,
-        message: "This account uses Google Sign-In. Please continue using Google to access your account.",
-      };
+      return { sent: false };
     }
 
     const otp = crypto.randomInt(100000, 999999).toString();
@@ -50,7 +46,7 @@ export const passwordService = {
       expiresAt,
     });
 
-    const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "https://unicores.site";
+    const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "https://unicores.tech";
     const resetLink = `${clientUrl}/reset-password?email=${encodeURIComponent(normalizedEmail)}&code=${otp}`;
 
     const messageContent = `You requested a password reset.
@@ -71,8 +67,7 @@ This code expires in 15 minutes.`;
         message: messageContent,
       });
     } catch (err) {
-      console.error("[forgotPassword] Email send failed:", err?.message || err);
-      console.warn(`[forgotPassword] Reset code for ${normalizedEmail}: ${otp}`);
+      console.error("[forgotPassword] Email send failed:", err?.code || err?.message || err);
     }
 
     return { sent: true };

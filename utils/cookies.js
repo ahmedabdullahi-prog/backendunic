@@ -3,7 +3,7 @@ const explicitSecure = process.env.COOKIE_SECURE === "true" || process.env.COOKI
 const explicitSameSite = process.env.COOKIE_SAMESITE?.trim().toLowerCase();
 
 /** Access token lifetime — keep in sync with JWT expiresIn in token.service.js */
-export const ACCESS_TOKEN_MAX_AGE_MS = 2 * 60 * 60 * 1000; // 2 hours
+export const ACCESS_TOKEN_MAX_AGE_MS = 15 * 60 * 1000; // 15 minutes
 export const REFRESH_TOKEN_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 /**
@@ -27,7 +27,7 @@ export const getAuthCookieOptions = (extra = {}, req = null) => {
     domain = process.env.COOKIE_DOMAIN?.trim() || undefined;
     if (!domain && process.env.SERVER_URL) {
       const serverHost = new URL(process.env.SERVER_URL).hostname.toLowerCase();
-      domain = [".unicores.tech", ".unicores.site"].find(
+      domain = [".unicores.tech"].find(
         (candidate) => serverHost === candidate.slice(1) || serverHost.endsWith(candidate)
       );
     }

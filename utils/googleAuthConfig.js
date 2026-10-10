@@ -9,7 +9,6 @@ const normalizeClientIdList = (value) => {
 
 export const resolveGoogleClientIds = (env = process.env, requestedClientId = null) => {
     const ids = [
-        requestedClientId,
         env?.GOOGLE_CLIENT_ID,
         env?.VITE_GOOGLE_CLIENT_ID,
         env?.GOOGLE_WEB_CLIENT_ID,
@@ -18,7 +17,41 @@ export const resolveGoogleClientIds = (env = process.env, requestedClientId = nu
         .flatMap((value) => normalizeClientIdList(value))
         .filter(Boolean);
 
-    return [...new Set(ids)];
+    const unique = [...new Set(ids)];
+    const requested = typeof requestedClientId === "string" ? requestedClientId.trim() : "";
+
+    if (!requested) {
+        return unique;
+    }
+
+    if (!unique.includes(requested)) {
+        return [requested, ...unique];
+    }
+
+    return [requested, ...unique.filter((id) => id !== requested)];
+};
+
+export const resolveGoogleCallbackUrl = (env = process.env) => {
+    const explicit = env?.GOOGLE_CALLBACK_URL?.trim();
+    if (explicit) return explicit.replace(/\/+$/u, "");
+
+    const serverUrl = String(env?.SERVER_URL || "").trim().replace(/\/+$/u, "");
+    if (serverUrl) {
+        return `${serverUrl}/api/v1/auth/google/callback`;
+    }
+
+    if (env?.NODE_ENV === "production") {
+        return "https://api.unicores.tech/api/v1/auth/google/callback";
+    }
+
+    return "http://localhost:3000/api/v1/auth/google/callback";
+};
+
+export const resolveFrontendUrl = (env = process.env) => {
+    const explicit = (env?.CLIENT_URL || env?.FRONTEND_URL || "").trim().replace(/\/+$/u, "");
+    if (explicit) return explicit;
+    if (env?.NODE_ENV === "production") return "https://unicores.tech";
+    return "http://localhost:5173";
 };
 
 export const resolveGoogleClientId = (env = process.env, requestedClientId = null) => {

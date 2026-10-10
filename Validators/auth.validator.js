@@ -14,9 +14,12 @@ export const registerSchema = z.object({
   name: z.string().trim().min(1, "Name is required"),
   email: z.string().trim().email("Invalid email address"),
   password: strongPassword,
+  confirmPassword: z.string().optional(),
   deviceId: z.string().optional(),
   turnstileToken: z.string().optional(),
-  captchaToken: z.string().optional(),
+}).refine((data) => !data.confirmPassword || data.password === data.confirmPassword, {
+  message: "Passwords do not match",
+  path: ["confirmPassword"],
 });
 
 export const loginSchema = z.object({
@@ -24,7 +27,6 @@ export const loginSchema = z.object({
   password: z.string().min(1, "Password is required"),
   deviceId: z.string().optional(),
   turnstileToken: z.string().optional(),
-  captchaToken: z.string().optional(),
 });
 
 export const googleAuthSchema = z.object({
@@ -44,7 +46,6 @@ export const resendCodeSchema = z.object({
 export const forgotPasswordSchema = z.object({
   email: z.string().trim().email("Invalid email address"),
   turnstileToken: z.string().optional(),
-  captchaToken: z.string().optional(),
 });
 
 export const resetPasswordSchema = z.object({

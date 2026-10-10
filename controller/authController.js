@@ -36,7 +36,7 @@ export const resendVerificationCode = catchAsync(async (req, res) => {
   const { email } = req.body;
   await authService.resendVerificationCode(email);
   return res.status(200).json(
-    formatResponse(true, "A new verification code has been sent to your email.")
+    formatResponse(true, "If an account needs verification, a new code has been sent.")
   );
 });
 
@@ -73,7 +73,7 @@ export const googleAuthCredential = catchAsync(async (req, res) => {
 export const logout = catchAsync(async (req, res) => {
   const refreshToken = req.cookies.refreshToken;
   if (refreshToken) {
-    await authService.logout(req.user.id, refreshToken);
+    await authService.logout(req.user?.id, refreshToken);
   }
   clearAuthCookies(res, req);
   return res.status(200).json(
@@ -115,12 +115,9 @@ export const refreshToken = catchAsync(async (req, res) => {
 
 // ─── Forgot Password ──────────────────────────────────────────────────────────
 export const forgotPassword = catchAsync(async (req, res) => {
-  const result = await passwordService.forgotPassword(req.body.email);
-  if (result?.googleAccount) {
-    return res.status(400).json(formatResponse(false, result.message));
-  }
+  await passwordService.forgotPassword(req.body.email);
   return res.status(200).json(
-    formatResponse(true, "If the email is registered, a password reset code has been sent.")
+    formatResponse(true, "If an account exists for that email, a password reset code has been sent.")
   );
 });
 

@@ -20,6 +20,10 @@ const passwordResetTokenSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    attempts: {
+      type: Number,
+      default: 0,
+    },
     expiresAt: {
       type: Date,
       required: true,

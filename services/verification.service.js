@@ -72,19 +72,19 @@ export const verificationService = {
     if (!user) throw new AppError("No account found with this email.", 404);
     if (user.emailVerified) throw new AppError("Email is already verified.", 400);
 
-    let tokenDoc = null;
-    let otpMatched = false;
-
-    if (user.verificationOTP && user.verificationOTP === submittedHash) {
-      otpMatched = true;
-    } else {
-      tokenDoc = await VerificationToken.findOne({
-        email: normalizedEmail,
-        codeHash: submittedHash,
-      });
+    const tokenDoc = await VerificationToken.findOne({ email: normalizedEmail }).sort({ createdAt: -1 });
+    if ((tokenDoc?.attempts || 0) >= 5) {
+      throw new AppError("Too many verification attempts. Request a new code.", 429);
     }
 
-    if (!otpMatched && !tokenDoc) {
+    const otpMatched = Boolean(user.verificationOTP && user.verificationOTP === submittedHash);
+    const tokenMatched = Boolean(tokenDoc && tokenDoc.codeHash === submittedHash);
+
+    if (!otpMatched && !tokenMatched) {
+      if (tokenDoc) {
+        tokenDoc.attempts = (tokenDoc.attempts || 0) + 1;
+        await tokenDoc.save();
+      }
       throw new AppError("Invalid or expired verification code.", 400);
     }
 

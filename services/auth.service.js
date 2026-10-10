@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import axios from "axios";
 import { OAuth2Client } from "google-auth-library";
 import { userRepository } from "../repositories/user.js";
 import { tokenService } from "./token.service.js";
@@ -10,10 +11,8 @@ import User from "../model/User.js";
 import { getCachedPermissions } from "../middleware/Rbac.js";
 import { getSocketEmitter } from "../socket/socketEmitter.js";
 import AppError from "../utils/AppError.js";
-import axios from "axios";
 import Registry from "../model/Registry.js";
 import {
-  buildGoogleTokenInfoCandidates,
   normalizeGoogleCredentialInput,
   resolveGoogleClientIds,
 } from "../utils/googleAuthConfig.js";
@@ -21,59 +20,54 @@ import {
 const hashToken = (token) =>
   crypto.createHash("sha256").update(token).digest("hex");
 
+const isGoogleEmailVerified = (value) => {
+  if (value === true) return true;
+  if (typeof value === "string" && value.toLowerCase() === "true") return true;
+  return false;
+};
+
 export const verifyRecaptcha = async (token) => {
-  const isDevelopment = process.env.NODE_ENV !== "production";
+  const captchaToken = typeof token === "string" ? token.trim() : "";
+  if (!captchaToken) return false;
 
-  if (!token) {
+  const secretKey = process.env.RECAPTCHA_SECRET_KEY;
+  if (!secretKey) {
+    if (process.env.NODE_ENV === "development") {
+      console.warn("[verifyRecaptcha] No RECAPTCHA_SECRET_KEY configured; allowing development requests.");
+      return true;
+    }
     return false;
-  }
-
-  if (!process.env.RECAPTCHA_SECRET_KEY) {
-    console.warn("[reCAPTCHA] Secret key missing. Skipping verification in non-production mode.");
-    return isDevelopment;
   }
 
   try {
     const response = await axios.post(
       "https://www.google.com/recaptcha/api/siteverify",
-      null,
+      new URLSearchParams({
+        secret: secretKey,
+        response: captchaToken,
+      }),
       {
-        params: {
-          secret: process.env.RECAPTCHA_SECRET_KEY,
-          response: token,
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
         },
-        timeout: 15000,
       }
     );
 
-    console.log("reCAPTCHA response:", response.data);
-    return response.data?.success === true;
-  } catch (error) {
-    const isTimeout = error.code === "ECONNABORTED" || error.code === "ETIMEDOUT" || error.message?.includes("timeout");
-
-    console.error("reCAPTCHA verify error:", {
-      message: error.message,
-      code: error.code,
-      response: error.response?.data,
-    });
-
-    if (isDevelopment && isTimeout) {
-      console.warn("[reCAPTCHA] Google verification timed out; allowing signup in development mode.");
+    return Boolean(response?.data?.success);
+  } catch (err) {
+    if (process.env.NODE_ENV === "development") {
+      console.warn("[verifyRecaptcha] Google siteverify failed in development; allowing request.", err?.message || err);
       return true;
     }
-
+    console.warn("[verifyRecaptcha] Google siteverify failed.", err?.message || err);
     return false;
   }
 };
+
 export const authService = {
+  verifyRecaptcha,
   // ─── Register ──────────────────────────────────────────────────────────────
-  async register({ name, email, password, device, captchaToken }) {
-
-    const captchaValid = await verifyRecaptcha(captchaToken);
-
-    if (!captchaValid) {
-      throw new AppError("Captcha verification failed.", 400);
-    }
+  async register({ name, email, password, device }) {
     const existing = await userRepository.findByEmail(email);
     if (existing) throw new AppError("An account with this email already exists.", 400);
 
@@ -98,18 +92,14 @@ export const authService = {
       devices: deviceEntry ? [deviceEntry] : [],
     });
 
-    try {
-      await verificationService.sendVerificationOTP(user._id, user.email, user.name);
-      const socketEmitter = getSocketEmitter();
-      if (socketEmitter?.emitDashboardStatsUpdated) {
-        try {
-          socketEmitter.emitDashboardStatsUpdated();
-        } catch (socketErr) {
-          console.warn("[Register] Dashboard stats emit skipped:", socketErr.message);
-        }
+    await verificationService.sendVerificationOTP(user._id, user.email, user.name);
+    const socketEmitter = getSocketEmitter();
+    if (socketEmitter?.emitDashboardStatsUpdated) {
+      try {
+        socketEmitter.emitDashboardStatsUpdated();
+      } catch (socketErr) {
+        console.warn("[Register] Dashboard stats emit skipped:", socketErr.message);
       }
-    } catch (err) {
-      console.error("[Register] Failed to send verification OTP:", err.message);
     }
 
     return {
@@ -135,9 +125,14 @@ export const authService = {
   // ─── Resend Verification Code ───────────────────────────────────────────────
   async resendVerificationCode(email) {
     const user = await userRepository.findByEmail(email);
-    if (!user) throw new AppError("No account found with this email.", 404);
-    if (user.emailVerified) throw new AppError("This email is already verified.", 400);
-    await verificationService.sendVerificationOTP(user._id, user.email, user.name);
+    if (!user || user.emailVerified) {
+      return true;
+    }
+    try {
+      await verificationService.sendVerificationOTP(user._id, user.email, user.name);
+    } catch (err) {
+      console.error("[ResendVerification] Failed to send OTP:", err.message);
+    }
     return true;
   },
 
@@ -193,7 +188,60 @@ export const authService = {
     };
   },
 
-  // ─── Google Credential Auth (Google One Tap / @react-oauth/google) ─────────
+  async findOrCreateGoogleUser({ googleId, email, name, photo, emailVerified }) {
+    if (!isGoogleEmailVerified(emailVerified)) {
+      throw new AppError("Google account email is not verified.", 400);
+    }
+
+    const normalizedEmail = email?.toLowerCase();
+    if (!normalizedEmail || !googleId) {
+      throw new AppError("Google account has no verified email.", 400);
+    }
+
+    let user = await User.findOne({ googleId });
+    if (!user) {
+      user = await User.findOne({ email: normalizedEmail });
+    }
+
+    if (!user) {
+      return User.create({
+        email: normalizedEmail,
+        name,
+        fullName: name,
+        avatar: photo,
+        photo,
+        googleId,
+        role: "student",
+        provider: "google",
+        emailVerified: true,
+        isVerified: true,
+        status: "active",
+        lastLogin: new Date(),
+      });
+    }
+
+    if (user.googleId && user.googleId !== googleId) {
+      throw new AppError("This email is already associated with a different Google account.", 409);
+    }
+
+    if (!user.googleId && user.provider === "local") {
+      throw new AppError(
+        "An account with this email already exists. Sign in with your email and password.",
+        409
+      );
+    }
+
+    user.googleId = user.googleId || googleId;
+    user.emailVerified = true;
+    user.isVerified = true;
+    user.avatar = user.avatar || photo;
+    user.photo = user.photo || photo;
+    user.lastLogin = new Date();
+    await user.save();
+    return user;
+  },
+
+  // ─── Google Credential Auth (Google One Tap / GIS ID token) ─────────
   async loginWithGoogleCredential(credential, device, ip, requestedClientId = null) {
     const normalizedCredential = normalizeGoogleCredentialInput(credential);
     if (!normalizedCredential?.token) {
@@ -207,103 +255,39 @@ export const authService = {
 
     let payload;
     let verificationError;
+    const googleClient = new OAuth2Client(googleClientIds[0]);
 
-    for (const googleClientId of googleClientIds) {
-      const googleClient = new OAuth2Client(googleClientId);
-
-      try {
-        if (normalizedCredential.tokenType === "access_token") {
-          const tokenInfo = await googleClient.getTokenInfo(normalizedCredential.token);
-          payload = {
-            sub: tokenInfo.sub,
-            email: tokenInfo.email,
-            email_verified: tokenInfo.email_verified ?? (tokenInfo.email ? true : undefined),
-          };
-          break;
+    try {
+      if (normalizedCredential.tokenType === "access_token") {
+        const tokenInfo = await googleClient.getTokenInfo(normalizedCredential.token);
+        const aud = tokenInfo.aud;
+        const azp = tokenInfo.azp;
+        if (aud && !googleClientIds.includes(aud) && !googleClientIds.includes(azp)) {
+          throw new AppError("Google credential was issued for a different client.", 401);
         }
-
+        payload = {
+          sub: tokenInfo.sub,
+          email: tokenInfo.email,
+          email_verified: tokenInfo.email_verified,
+          name: tokenInfo.email?.split("@")[0],
+        };
+      } else {
         const ticket = await googleClient.verifyIdToken({
           idToken: normalizedCredential.token,
           audience: googleClientIds,
         });
         payload = ticket.getPayload();
-        break;
-      } catch (err) {
-        verificationError = err;
       }
+    } catch (err) {
+      verificationError = err;
     }
 
     if (!payload) {
-      const tokenInfoCandidates = buildGoogleTokenInfoCandidates(normalizedCredential);
-
-      for (const candidate of tokenInfoCandidates) {
-        try {
-          const response = await axios.get("https://oauth2.googleapis.com/tokeninfo", {
-            params: candidate.params,
-            timeout: 10000,
-          });
-
-          const tokenInfo = response.data || {};
-          const aud = tokenInfo.aud;
-          const azp = tokenInfo.azp;
-
-          if (aud && !googleClientIds.includes(aud) && !googleClientIds.includes(azp)) {
-            verificationError = new AppError(
-              `Google credential was issued for a different client. Expected one of: ${googleClientIds.join(", ")}`,
-              401
-            );
-            continue;
-          }
-
-          payload = {
-            sub: tokenInfo.sub,
-            email: tokenInfo.email,
-            email_verified: tokenInfo.email_verified ?? (tokenInfo.email ? true : undefined),
-            name: tokenInfo.name,
-            picture: tokenInfo.picture,
-          };
-          break;
-        } catch (fallbackErr) {
-          verificationError = fallbackErr;
-        }
-      }
-
-      if (!payload) {
-        try {
-          const userInfoResponse = await axios.get("https://www.googleapis.com/oauth2/v3/userinfo", {
-            headers: {
-              Authorization: `Bearer ${normalizedCredential.token}`,
-            },
-            timeout: 10000,
-          });
-
-          const userInfo = userInfoResponse.data || {};
-          if (userInfo.email) {
-            payload = {
-              sub: userInfo.sub,
-              email: userInfo.email,
-              email_verified: userInfo.email_verified ?? true,
-              name: userInfo.name,
-              picture: userInfo.picture,
-            };
-          }
-        } catch (userInfoErr) {
-          verificationError = userInfoErr;
-        }
-      }
-    }
-
-    if (!payload) {
-      const errorMessage = verificationError?.response?.data?.error_description
-        || verificationError?.response?.data?.error
-        || verificationError?.message
-        || "Unknown error";
-
       console.error("[GoogleAuth] Credential verification failed:", {
-        clientIds: googleClientIds,
         tokenType: normalizedCredential.tokenType,
-        message: errorMessage,
+        message: verificationError?.message || "Unknown error",
       });
+      if (verificationError instanceof AppError) throw verificationError;
       throw new AppError("Invalid Google credential token.", 401);
     }
 
@@ -312,35 +296,13 @@ export const authService = {
     const name = payload.name || payload.given_name || email?.split("@")[0] || "Google User";
     const photo = payload.picture;
 
-    if (!email) throw new AppError("Google account has no verified email.", 400);
-
-    let user = await User.findOne({ $or: [{ googleId }, { email }] });
-
-    if (!user) {
-      user = await User.create({
-        email,
-        name,
-        fullName: name,
-        avatar: photo,
-        photo,
-        googleId,
-        role: "student",
-        provider: "google",
-        emailVerified: true,
-        isVerified: true,
-        status: "active",
-        lastLogin: new Date(),
-      });
-    } else {
-      user.googleId = user.googleId || googleId;
-      user.provider = "google";
-      user.emailVerified = true;
-      user.isVerified = true;
-      user.avatar = user.avatar || photo;
-      user.photo = user.photo || photo;
-      user.lastLogin = new Date();
-      await user.save();
-    }
+    const user = await this.findOrCreateGoogleUser({
+      googleId,
+      email,
+      name,
+      photo,
+      emailVerified: payload.email_verified,
+    });
 
     if (user.status !== "active") {
       throw new AppError(`Account is ${user.status}. Please contact support.`, 403);
