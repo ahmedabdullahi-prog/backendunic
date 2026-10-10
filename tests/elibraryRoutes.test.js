@@ -1,15 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
-
-vi.mock('../config/redis.js', () => ({
-  default: {
-    get: vi.fn(),
-    set: vi.fn(),
-    setEx: vi.fn(),
-    del: vi.fn(),
-    keys: vi.fn(),
-  },
-}));
-
+import { describe, expect, it } from 'vitest';
 import publicBookRouter from '../routes/books.js';
 
 const hasRoute = (router, method, path) =>

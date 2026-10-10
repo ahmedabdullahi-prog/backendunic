@@ -25,7 +25,6 @@ import seatRoutes from './routes/seatsRoutes.js';
 import adminRoutes from './routes/admin.js';
 import dns from "dns";
 import mongoose from "mongoose";
-import redisClient from "./config/redis.js";
 
 import { DateTime } from "luxon";
 
@@ -243,7 +242,6 @@ const shutdown = async (signal) => {
   stopReservationCron();
   try {
     await new Promise((resolve) => io.close(resolve));
-    if (redisClient.isOpen) await redisClient.quit();
     await mongoose.disconnect();
   } catch (err) {
     console.error("Graceful shutdown failed:", err.message);

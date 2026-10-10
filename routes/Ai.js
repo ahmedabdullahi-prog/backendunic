@@ -10,7 +10,7 @@ const Airoutes = express.Router();
 const GEMINI_MODEL = "gemini-2.5-flash"; // Fast + generous free tier
 const GEMINI_URL   = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
-// ── Rate limiter (in-memory, swap for Redis in production) ────────────────────
+// ── Rate limiter (in-memory) ──────────────────────────────────────────────────
 const rateMap = new Map();
 const RATE_WINDOW_MS = 60_000;
 const MAX_REQUESTS   = 20; // per user per minute

@@ -4,7 +4,7 @@
 
 1. Use Node.js 22 or later.
 2. Copy `.env.example` to `.env` and replace placeholders with local values. Keep `.env` out of version control.
-3. Provide reachable MongoDB (`DATABASEURL`) and Redis (`REDIS_URL`) services. Redis is required by registry and cache operations; tests mock it and do not need a Redis server.
+3. Provide a reachable MongoDB (`DATABASEURL`) database.
 4. Start the API with:
 
    ```sh
@@ -34,7 +34,7 @@ API routers are available under both `/api` and `/api/v1`. Main route prefixes i
 
 `.env.example` lists the local variable names and placeholder values. Production secrets belong in the hosting provider's environment configuration, not source control. In particular:
 
-- Set `DATABASEURL`, `REDIS_URL`, and a stable `JWT_SECRET`.
+- Set `DATABASEURL` and a stable `JWT_SECRET`.
 - Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, and `SMTP_PASS` to deliver verification mail.
 - Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_CALLBACK_URL` if Google OAuth is enabled.
 - Keep `QR_SIGNING_SECRET` stable across all instances and deployments.
@@ -49,4 +49,4 @@ API routers are available under both `/api` and `/api/v1`. Main route prefixes i
 - Set `SERVER_URL` and `GOOGLE_CALLBACK_URL` to the final HTTPS API URL and register that callback with Google.
 - Set `FRONTEND_URL` / `ALLOWED_ORIGINS` to the exact HTTPS frontend origins.
 - Use HTTPS, validate cookie-domain scope against the final API custom domain, and verify `GET /health` and `GET /api/v1/books/latest`.
-- Confirm MongoDB Atlas network access and Redis reachability from Azure before switching traffic. DNS and custom-domain changes are intentionally not automated here.
+- Confirm MongoDB Atlas network access from Azure before switching traffic. DNS and custom-domain changes are intentionally not automated here.

@@ -6,23 +6,11 @@ import {
   deleteCloudinaryResource,
   getSignedEbookUrl,
 } from "../utils/cloudinaryFiles.js";
-import redisClient from "../config/redis.js";
-
-// NOTE: adjust this import to wherever your socket emitter actually lives —
-// it was referenced but not imported in the original file.
 import { socketEmitter } from "../socket/socketEmitter.js";
 
 const escapeRegex = (s = "") => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const clearBookCache = async (id = null) => {
-  try {
-    if (id) await redisClient.del(`book:${id}`);
-    const keys = await redisClient.keys("books:list:*");
-    if (keys.length) await redisClient.del(keys);
-  } catch (e) {
-    console.error("Redis clear cache error:", e);
-  }
-};
+const clearBookCache = async () => {};
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -289,14 +277,6 @@ export const deleteBook = async (req, res, next) => {
 // ─── Public: list active books  GET /api/books ───────────────────────────────
 export const listPublicBooks = async (req, res, next) => {
   try {
-    const cacheKey = `books:list:${JSON.stringify(req.query)}`;
-    try {
-      const cached = await redisClient.get(cacheKey);
-      if (cached) return res.json(JSON.parse(cached));
-    } catch (e) {
-      console.error("Redis read error:", e);
-    }
-
     const {
       page     = 1,
       limit    = 12,
@@ -340,12 +320,6 @@ export const listPublicBooks = async (req, res, next) => {
       pagination,
     };
 
-    try {
-      await redisClient.setEx(cacheKey, 1800, JSON.stringify(response));
-    } catch (e) {
-      console.error("Redis write error:", e);
-    }
-
     res.json(response);
   } catch (err) {
     next(err);
@@ -355,26 +329,12 @@ export const listPublicBooks = async (req, res, next) => {
 // ─── Public: get single active book  GET /api/books/:id ──────────────────────
 export const getPublicBook = async (req, res, next) => {
   try {
-    const cacheKey = `book:${req.params.id}`;
-    try {
-      const cached = await redisClient.get(cacheKey);
-      if (cached) return res.json({ success: true, data: JSON.parse(cached) });
-    } catch (e) {
-      console.error("Redis read error:", e);
-    }
-
     const book = await Book.findOne({
       _id: req.params.id,
       status: "active",
     }).select("-ebookFile");
 
     if (!book) return next(new AppError("Book not found", 404));
-
-    try {
-      await redisClient.setEx(cacheKey, 3600, JSON.stringify(book));
-    } catch (e) {
-      console.error("Redis write error:", e);
-    }
 
     res.json({ success: true, data: book });
   } catch (err) {

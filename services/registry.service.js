@@ -4,37 +4,19 @@ import { registryRepository } from "../repositories/registry.js";
 import { userRepository } from "../repositories/user.js";
 import AppError from "../utils/AppError.js";
 import Teacher from "../model/Teacher.js";
-import redisClient from "../config/redis.js";
-
-const REGISTRY_CHECK_TTL = 30; // seconds — short, since claim status can change anytime
-const registryCheckKey = (id) => `registry:check:${id}`;
 
 export const registryService = {
   /**
    * Step 1: Check if a university ID exists in the (real) registry and
    * is unclaimed. No dev-mode auto-create, no test password hints —
    * an ID that isn't in the database is simply not found.
-   *
-   * Cached for REGISTRY_CHECK_TTL seconds since this endpoint gets hit
-   * on every keystroke/blur of the verification form. Cache is
-   * invalidated the moment the ID is actually claimed (see
-   * confirmUniversityId below), so "isAvailable" never goes stale for
-   * longer than the TTL in the worst case.
    */
   async checkUniversityId(universityId) {
     const formattedId = universityId.trim().toUpperCase();
-    const cacheKey = registryCheckKey(formattedId);
-
-    const cached = await redisClient.get(cacheKey);
-    if (cached) {
-      return JSON.parse(cached);
-    }
 
     const registryEntry = await registryRepository.findByUniversityId(formattedId);
 
     if (!registryEntry) {
-      // Don't cache "not found" — if it gets seeded a minute later we
-      // don't want a stale miss lingering for the TTL window.
       throw new AppError(
         "No record was found for this University ID.",
         404,
@@ -43,8 +25,6 @@ export const registryService = {
     }
 
     if (registryEntry.isClaimed) {
-      // Don't cache the thrown error either — always re-check claimed
-      // IDs live, since this is a hard-stop case worth verifying fresh.
       throw new AppError(
         "This University ID has already been claimed by another account",
         400,
@@ -52,16 +32,13 @@ export const registryService = {
       );
     }
 
-    const result = {
+    return {
       universityId: registryEntry.universityId,
       accountType: registryEntry.role,
       role: registryEntry.role,
       department: registryEntry.department,
       isAvailable: true,
     };
-
-    await redisClient.set(cacheKey, JSON.stringify(result), { EX: REGISTRY_CHECK_TTL });
-    return result;
   },
 
   /**
@@ -163,11 +140,6 @@ export const registryService = {
         });
       }
     }
-
-    // Invalidate the check-cache for this ID now that it's claimed —
-    // otherwise a stale "isAvailable: true" could linger for up to
-    // REGISTRY_CHECK_TTL seconds and let someone else attempt to claim it.
-    await redisClient.del(registryCheckKey(formattedId));
 
     return {
       accountType: registryEntry.role,
