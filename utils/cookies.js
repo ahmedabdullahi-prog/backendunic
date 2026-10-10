@@ -24,10 +24,17 @@ export const getAuthCookieOptions = (extra = {}, req = null) => {
     ? requestIsSecure
     : isProduction || explicitSecure || requestIsSecure;
   const sameSite = explicitSameSite || (secure ? "none" : "lax");
+  let domain;
 
-  // Use explicit domain if configured (e.g. .unicores.tech if custom subdomain is used for backend).
-  // Leave undefined by default for cross-site host-only cookies (e.g. Render backend on .onrender.com).
-  const domain = process.env.COOKIE_DOMAIN?.trim() || undefined;
+  if (isProduction && !isLocalRequest) {
+    domain = process.env.COOKIE_DOMAIN?.trim() || undefined;
+    if (!domain && process.env.SERVER_URL) {
+      const serverHost = new URL(process.env.SERVER_URL).hostname.toLowerCase();
+      domain = [".unicores.tech"].find(
+        (candidate) => serverHost === candidate.slice(1) || serverHost.endsWith(candidate)
+      );
+    }
+  }
 
   const base = {
     httpOnly: true,
