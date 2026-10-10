@@ -105,7 +105,8 @@ router.get(
 router.get(
   "/today",
   protect,
-  requirePermission("reservation.view.all"),
+  requireUniversityVerification,
+  requirePermission("reservation.view", "reservation.view.all"),
   getTodayReservations
 );
 

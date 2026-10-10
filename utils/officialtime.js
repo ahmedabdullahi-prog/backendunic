@@ -1,43 +1,48 @@
 // utils/officialtime.js
-// Demo-friendly time helpers using plain JavaScript Date
+import { DateTime } from "luxon";
 
 const OPEN_HOUR = 7;
 const CLOSE_HOUR = 17;
 const SLOT_MINUTES = 30;
+export const OFFICIAL_TIME_ZONE = "Africa/Mogadishu";
 
 export const getOfficialNow = () => {
-  // For demo: just use server's current Date
   return new Date();
 };
 
+const toOfficialDateTime = (date) =>
+  DateTime.fromJSDate(date instanceof Date ? date : new Date(date))
+    .setZone(OFFICIAL_TIME_ZONE);
+
 export const officialMinutesOfDay = (dt = getOfficialNow()) => {
-  return dt.getHours() * 60 + dt.getMinutes();
+  const official = toOfficialDateTime(dt);
+  return official.hour * 60 + official.minute;
 };
 
 export const officialTodayRange = (dt = getOfficialNow()) => {
-  const start = new Date(dt);
-  start.setHours(0, 0, 0, 0);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 1);
-  return { start, end };
+  const start = toOfficialDateTime(dt).startOf("day");
+  return {
+    start: start.toJSDate(),
+    end: start.plus({ days: 1 }).toJSDate(),
+  };
 };
 
 export const createSlotTime = (slotIndex) => {
-  const now = new Date();
-  const base = new Date(now);
-  base.setHours(OPEN_HOUR, 0, 0, 0);
-
-  const slotMs = slotIndex * SLOT_MINUTES * 60 * 1000;
-  return new Date(base.getTime() + slotMs);
+  return DateTime.now()
+    .setZone(OFFICIAL_TIME_ZONE)
+    .startOf("day")
+    .set({ hour: OPEN_HOUR, minute: 0, second: 0, millisecond: 0 })
+    .plus({ minutes: slotIndex * SLOT_MINUTES })
+    .toJSDate();
 };
 
 export const isBookingWindowOpen = (dt = getOfficialNow()) => {
-  const mins = dt.getHours() * 60 + dt.getMinutes();
+  const mins = officialMinutesOfDay(dt);
   return mins >= OPEN_HOUR * 60 && mins < CLOSE_HOUR * 60;
 };
 
 export const officialTimeOnDay = (jsDate, hour, minute = 0) => {
-  const result = new Date(jsDate);
-  result.setHours(hour, minute, 0, 0);
-  return result;
+  return toOfficialDateTime(jsDate)
+    .set({ hour, minute, second: 0, millisecond: 0 })
+    .toJSDate();
 };

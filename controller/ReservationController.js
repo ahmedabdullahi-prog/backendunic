@@ -107,7 +107,9 @@ export const getSeatBookedSlots = catchAsync(async (req, res) => {
 // TODAY (admin)
 // ─────────────────────────────
 export const getTodayReservations = catchAsync(async (req, res) => {
-  const result = await getTodayReservationsService();
+  const result = await getTodayReservationsService({
+    includeUserDetails: req.userPermissions.includes("reservation.view.all"),
+  });
   res.json(result);
 });
 
