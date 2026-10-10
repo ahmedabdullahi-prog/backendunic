@@ -1,7 +1,10 @@
 import mongoose from "mongoose";
 import crypto from "crypto";
+import { DateTime } from "luxon";
+import AppError from "../utils/AppError.js";
 import Reservation from "../model/Reservation.js";
 import Seat from "../model/Seat.js";
+import Registry from "../model/Registry.js";
 import ReservationLog from "../model/ReservationLog.js";
 import { socketEmitter } from "../socket/socketEmitter.js";
 import { sendReservationCreatedEmail } from "./emailService.js";
@@ -18,6 +21,7 @@ import {
   officialTimeOnDay,
   createSlotTime,
   isBookingWindowOpen,
+  OFFICIAL_TIME_ZONE,
 } from "../utils/officialtime.js";
 
 // ─────────────────────────────
@@ -137,19 +141,22 @@ const logAction = async ({ user, reservation, seat, action, admin = null }) => {
   }
 };
 
+const toOfficialDateTime = (date) =>
+  DateTime.fromJSDate(new Date(date)).setZone(OFFICIAL_TIME_ZONE);
+
 const formatReservationDate = (date) =>
-  new Date(date).toLocaleDateString("en-US", {
+  toOfficialDateTime(date).toLocaleString({
     month: "short",
     day: "numeric",
     year: "numeric",
-  });
+  }, { locale: "en-US" });
 
 const formatReservationTime = (date) =>
-  new Date(date).toLocaleTimeString("en-US", {
+  toOfficialDateTime(date).toLocaleString({
     hour: "numeric",
     minute: "2-digit",
     hour12: true,
-  });
+  }, { locale: "en-US" });
 
 // ─────────────────────────────
 // Account-eligibility gate
@@ -168,16 +175,16 @@ const formatReservationTime = (date) =>
 // doesn't break if your schema only has some of them.
 // ─────────────────────────────
 const assertUserEligible = (user) => {
-  if (!user) throw new Error("Authentication required");
+  if (!user) throw new AppError("Authentication required", 401);
 
-  if (user.isBanned === true) throw new Error("Your account has been banned.");
-  if (user.isSuspended === true) throw new Error("Your account is suspended.");
+  if (user.isBanned === true) throw new AppError("Your account has been banned.", 403);
+  if (user.isSuspended === true) throw new AppError("Your account is suspended.", 403);
   if (typeof user.status === "string" &&
       ["banned", "suspended", "disabled", "inactive"].includes(user.status.toLowerCase())) {
-    throw new Error("Your account is not allowed to make reservations.");
+    throw new AppError("Your account is not allowed to make reservations.", 403);
   }
-  if (user.isVerified === false) throw new Error("Please verify your email first.");
-  if (user.isUniversityVerified === false) throw new Error("Please verify your university ID first.");
+  if (user.isVerified === false) throw new AppError("Please verify your email first.", 403);
+  if (user.isUniversityVerified === false) throw new AppError("Please verify your university ID first.", 403);
 
   // Per-user feature lock (User Authority overrides)
   const overrides = user.permissionOverrides;
@@ -186,7 +193,7 @@ const assertUserEligible = (user) => {
       (overrides instanceof Map && overrides.get("reservation.create") === false) ||
       (typeof overrides === "object" && overrides["reservation.create"] === false);
     if (blocked) {
-      throw new Error("Seat reservation has been disabled for your account. Contact the library.");
+      throw new AppError("Seat reservation has been disabled for your account. Contact the library.", 403);
     }
   }
 };
@@ -267,9 +274,9 @@ export const updateReservationStatus = async () => {
 // CREATE
 // Frontend sends: { seatId, slotIndex, durationSlots }
 // No startTime/endTime ever comes from the client. Wrapped in a
-// transaction + the schema's unique partial index so two concurrent
-// requests for the same seat/slot can't both succeed (double-booking
-// race condition).
+// transaction + a write lock on the seat document so overlapping concurrent
+// requests serialize before the conflict query. The unique index is an
+// additional backstop for exact duplicate intervals.
 //
 //  - assertUserEligible() blocks banned/suspended/unverified users.
 //  - "one active reservation at a time" guard, checked INSIDE the
@@ -310,10 +317,6 @@ export const createReservationService = async (user, body) => {
     throw new Error("That time has already passed");
   }
 
-  const seat = await Seat.findById(seatId);
-  if (!seat) throw new Error("Seat not found");
-  if (!seat.isActive) throw new Error("Seat unavailable");
-
   const qrCode = generateSecureQrToken();
   const session = await mongoose.startSession();
 
@@ -321,6 +324,22 @@ export const createReservationService = async (user, body) => {
 
   try {
     await session.withTransaction(async () => {
+      const seat = await Seat.findOneAndUpdate(
+        { _id: seatId, isActive: true },
+        { $inc: { __v: 1 } },
+        { new: true, session }
+      );
+      if (!seat) throw new AppError("Seat unavailable", 404);
+
+      if (seat.zone === "girls_only" && user.role !== "admin") {
+        const registry = await Registry.findOne({ universityId: user.universityId })
+          .select("gender role")
+          .session(session);
+        if (registry?.role !== "student" || registry.gender !== "female") {
+          throw new AppError("Girls-only seats are restricted to female university students.", 403);
+        }
+      }
+
       const existing = await Reservation.findOne({
         user: user._id,
         status: { $in: ["pending", "active"] },
@@ -599,13 +618,18 @@ export const getSeatBookedSlotsService = async (seatId) => {
 // ─────────────────────────────
 // TODAY (admin) — "today" in official time
 // ─────────────────────────────
-export const getTodayReservationsService = async () => {
+export const getTodayReservationsService = async ({ includeUserDetails = false } = {}) => {
   const { start, end } = officialTodayRange();
 
-  return Reservation.find({
+  const query = Reservation.find({
     startTime: { $gte: start, $lte: end },
     status: { $in: ["pending", "active"] },
   })
-    .populate("seat")
-    .populate("user", "name email");
+    .populate("seat");
+
+  if (includeUserDetails) {
+    query.populate("user", "name email");
+  }
+
+  return query;
 };

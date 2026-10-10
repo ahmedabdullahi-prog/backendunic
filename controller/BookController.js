@@ -393,7 +393,11 @@ export const readEbook = async (req, res, next) => {
     const https = await import("https");
     https.get(signedUrl, options, (upstream) => {
       if (upstream.statusCode !== 200 && upstream.statusCode !== 206) {
-        return next(new AppError(`File not found on storage (HTTP ${upstream.statusCode})`, 404));
+        upstream.resume();
+        if (upstream.statusCode === 404) {
+          return next(new AppError("PDF file is unavailable in storage.", 404));
+        }
+        return next(new AppError("Failed to retrieve PDF from storage.", 502));
       }
 
       res.status(upstream.statusCode);
@@ -407,10 +411,20 @@ export const readEbook = async (req, res, next) => {
         res.setHeader("Accept-Ranges", upstream.headers["accept-ranges"]);
       }
 
+      upstream.on("error", (err) => {
+        if (res.headersSent) {
+          res.destroy(err);
+          return;
+        }
+        next(new AppError("Failed to retrieve PDF from storage.", 502));
+      });
       upstream.pipe(res);
     }).on("error", (err) => {
-      console.error("Error fetching PDF from Cloudinary:", err);
-      return next(new AppError("Failed to fetch file from storage", 500));
+      if (res.headersSent) {
+        res.destroy(err);
+        return;
+      }
+      return next(new AppError("Failed to retrieve PDF from storage.", 502));
     });
   } catch (err) {
     next(err);
