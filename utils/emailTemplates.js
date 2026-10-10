@@ -265,22 +265,41 @@ export const verificationCodeEmail = (userName, code, expiresMinutes = 15) => {
   return emailWrapper('Verify Your UNICORE Account', content);
 };
 
-export const passwordResetCodeEmail = (userName, code) => {
+const escapeHtml = (value) =>
+  String(value ?? "").replace(/[&<>"']/gu, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;",
+  })[character]);
+
+export const passwordResetCodeEmail = (userName, code, resetUrl, expiresMinutes = 15) => {
+  const safeName = escapeHtml(userName || "there");
+  const safeCode = escapeHtml(code);
+  const safeResetUrl = escapeHtml(resetUrl);
   const content = `
-    <p class="greeting">Hi, <strong>${userName}</strong>,</p>
+    <p class="greeting">Hi, <strong>${safeName}</strong>,</p>
     <div class="content-section">
-      <p>We received a request to reset your password. Use the code below to continue.</p>
+      <p>We received a request to reset your UniCORE password. Use the secure link below, or enter the code on the Forgot Password page.</p>
+      <p style="text-align:center;margin:24px 0;">
+        <a class="btn" href="${safeResetUrl}" target="_blank" rel="noopener">Reset your password</a>
+      </p>
       <div class="code-box">
         <span class="code-label">Password Reset Code</span>
-        <span class="code-value">${code}</span>
-        <span class="code-label">Expires in 15 minutes</span>
+        <span class="code-value">${safeCode}</span>
+        <span class="code-label">Expires in ${expiresMinutes} minutes</span>
       </div>
+      <p style="font-size:12px;color:${GREY_MUTED};">If the button does not work, copy this link into your browser:<br />
+        <a href="${safeResetUrl}" style="word-break:break-all;">${safeResetUrl}</a>
+      </p>
+      <p style="font-size:13px;color:${GREY_MUTED};">This link and code can be used once. After opening the link, enter a new password and confirm it.</p>
       <p style="margin:0;font-size:13px;color:${GREY_MUTED};">
-        If you didn't request a password reset, ignore this email — no changes have been made.
+        If you didn't request a password reset, you can ignore this email. Your password will not change.
       </p>
     </div>
   `;
-  return emailWrapper('Password Reset Request', content);
+  return emailWrapper('Reset your UniCORE password', content);
 };
 
 export const reservationCreatedEmail = (userName, seatNumber, reservationDate, startTime, endTime) => {
@@ -415,4 +434,3 @@ export const bookDueReachedEmail = (userName, bookTitle, dueDate) => {
   `;
   return emailWrapper('Book Overdue', content);
 };
-

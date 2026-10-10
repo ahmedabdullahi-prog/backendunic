@@ -41,9 +41,5 @@ export const errorHandler = (err, req, res, _next) => {
     errors,
   };
 
-  if (process.env.NODE_ENV !== "production") {
-    payload.stack = err.stack;
-  }
-
   res.status(statusCode).json(payload);
 };

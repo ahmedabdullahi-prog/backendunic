@@ -25,7 +25,7 @@ const port = Number(process.env.SMTP_PORT || 587);
 const secure = String(process.env.SMTP_SECURE || "false").toLowerCase() === "true" || port === 465;
 const user = process.env.SMTP_USER?.trim();
 const pass = process.env.SMTP_PASS?.trim();
-const fromAddress = process.env.EMAIL_FROM?.trim() || user;
+const fromAddress = process.env.EMAIL_FROM?.trim() || process.env.SMTP_FROM?.trim() || user;
 const fromName = process.env.EMAIL_FROM_NAME?.trim() || "UNICORE";
 const normalizedFromAddress = fromAddress?.trim().toLowerCase();
 
@@ -124,12 +124,12 @@ export const sendVerificationCodeEmail = (email, name, code, minutes = 15) =>
     text: `Your verification code is: ${code}. It expires in ${minutes} minutes.`,
   });
 
-export const sendPasswordResetEmail = (email, name, code) =>
+export const sendPasswordResetEmail = (email, name, code, resetUrl) =>
   sendEmail({
     to: email,
-    subject: "Password Reset Request",
-    html: passwordResetCodeEmail(name, code),
-    text: `Your password reset code is: ${code}. It expires in 15 minutes.`,
+    subject: "Reset your UniCORE password",
+    html: passwordResetCodeEmail(name, code, resetUrl),
+    text: `Hi ${name || "there"},\n\nWe received a request to reset your UniCORE password.\n\nReset link: ${resetUrl}\n\nOr enter this 6-digit code on the Forgot Password page: ${code}\n\nThis code and link expire in 15 minutes and can only be used once. If you did not request this reset, you can ignore this email; your password will not change.`,
   });
 
 export const sendWelcomeEmail = (email, name) =>

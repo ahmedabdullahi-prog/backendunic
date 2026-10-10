@@ -2,11 +2,16 @@ import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import PasswordResetToken from "../model/PasswordResetToken.js";
 import User from "../model/User.js";
-import { sendEmail } from "./emailService.js";
+import { sendPasswordResetEmail } from "./emailService.js";
 import AppError from "../utils/AppError.js";
 import RefreshToken from "../model/RefreshToken.js";
+import { resolveFrontendUrl } from "../utils/googleAuthConfig.js";
 
-const hashOTP = (otp) => crypto.createHash("sha256").update(String(otp)).digest("hex");
+const MAX_RESET_CODE_ATTEMPTS = 5;
+const RESET_CODE_TTL_MS = 15 * 60 * 1000;
+
+const invalidResetCode = () =>
+  new AppError("Invalid or expired reset code.", 400);
 
 export const passwordService = {
   validateStrength(password) {
@@ -34,40 +39,40 @@ export const passwordService = {
       return { sent: false };
     }
 
-    const otp = crypto.randomInt(100000, 999999).toString();
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
+    const otp = crypto.randomInt(100000, 1_000_000).toString();
+    const expiresAt = new Date(Date.now() + RESET_CODE_TTL_MS);
 
     await PasswordResetToken.deleteMany({ userId: user._id });
 
     await PasswordResetToken.create({
       userId: user._id,
       email: normalizedEmail,
-      tokenHash: hashOTP(otp),
+      tokenHash: await bcrypt.hash(otp, 12),
       expiresAt,
     });
 
-    const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "https://unicores.tech";
-    const resetLink = `${clientUrl}/reset-password?email=${encodeURIComponent(normalizedEmail)}&code=${otp}`;
-
-    const messageContent = `You requested a password reset.
-
-Your 6-digit reset code is: ${otp}
-
-Or click the link below:
-${resetLink}
-
-This code expires in 15 minutes.`;
+    const resetUrl = new URL("/forgot-password", resolveFrontendUrl(process.env));
+    resetUrl.hash = new URLSearchParams({
+      email: normalizedEmail,
+      code: otp,
+    }).toString();
 
     try {
-      await sendEmail({
-        to: normalizedEmail,
-        subject: "Reset Password",
-        user_name: user.name || "User",
-        otp_code: otp,
-        message: messageContent,
-      });
+      const delivery = await sendPasswordResetEmail(
+        normalizedEmail,
+        user.name || "User",
+        otp,
+        resetUrl.toString()
+      );
+      if (delivery?.skipped) {
+        await PasswordResetToken.deleteMany({ userId: user._id });
+        console.warn("[forgotPassword] Email delivery skipped because SMTP is not configured.");
+        return { sent: false };
+      }
     } catch (err) {
-      console.error("[forgotPassword] Email send failed:", err?.code || err?.message || err);
+      await PasswordResetToken.deleteMany({ userId: user._id });
+      console.error(`[forgotPassword] Email send failed (code: ${err?.code || "unknown"}).`);
+      return { sent: false };
     }
 
     return { sent: true };
@@ -83,27 +88,43 @@ This code expires in 15 minutes.`;
 
     const normalizedEmail = email.trim().toLowerCase();
     const submittedOTP = String(otp).trim();
+    if (!/^\d{6}$/u.test(submittedOTP)) throw invalidResetCode();
+
     const user = await User.findOne({ email: normalizedEmail });
-    if (!user) throw new AppError("User not found.", 404);
+    if (!user) throw invalidResetCode();
 
-    const tokenDoc = await PasswordResetToken.findOne({
-      email: normalizedEmail,
-      tokenHash: hashOTP(submittedOTP),
-    });
+    const tokenDoc = await PasswordResetToken.findOne({ email: normalizedEmail });
+    if (!tokenDoc) throw invalidResetCode();
 
-    if (!tokenDoc) {
-      throw new AppError("Invalid or expired reset code.", 400);
-    }
-
-    if (new Date() > tokenDoc.expiresAt) {
+    const now = new Date();
+    if (now >= tokenDoc.expiresAt) {
       await PasswordResetToken.deleteOne({ _id: tokenDoc._id });
-      throw new AppError("Reset code has expired.", 400);
+      throw invalidResetCode();
     }
+
+    if (tokenDoc.attempts >= MAX_RESET_CODE_ATTEMPTS) throw invalidResetCode();
+
+    const matches = await bcrypt.compare(submittedOTP, tokenDoc.tokenHash);
+
+    if (!matches) {
+      await PasswordResetToken.updateOne(
+        { _id: tokenDoc._id, attempts: { $lt: MAX_RESET_CODE_ATTEMPTS }, expiresAt: { $gt: now } },
+        { $inc: { attempts: 1 } }
+      );
+      throw invalidResetCode();
+    }
+
+    const consumed = await PasswordResetToken.deleteOne({
+      _id: tokenDoc._id,
+      tokenHash: tokenDoc.tokenHash,
+      attempts: { $lt: MAX_RESET_CODE_ATTEMPTS },
+      expiresAt: { $gt: now },
+    });
+    if (consumed.deletedCount !== 1) throw invalidResetCode();
 
     user.password = newPassword;
     await user.save();
 
-    await PasswordResetToken.deleteMany({ userId: user._id });
     await RefreshToken.deleteMany({ userId: user._id });
 
     return true;

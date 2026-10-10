@@ -1,5 +1,4 @@
 import crypto from "crypto";
-import axios from "axios";
 import { OAuth2Client } from "google-auth-library";
 import { userRepository } from "../repositories/user.js";
 import { tokenService } from "./token.service.js";
@@ -26,46 +25,7 @@ const isGoogleEmailVerified = (value) => {
   return false;
 };
 
-export const verifyRecaptcha = async (token) => {
-  const captchaToken = typeof token === "string" ? token.trim() : "";
-  if (!captchaToken) return false;
-
-  const secretKey = process.env.RECAPTCHA_SECRET_KEY;
-  if (!secretKey) {
-    if (process.env.NODE_ENV === "development") {
-      console.warn("[verifyRecaptcha] No RECAPTCHA_SECRET_KEY configured; allowing development requests.");
-      return true;
-    }
-    return false;
-  }
-
-  try {
-    const response = await axios.post(
-      "https://www.google.com/recaptcha/api/siteverify",
-      new URLSearchParams({
-        secret: secretKey,
-        response: captchaToken,
-      }),
-      {
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-      }
-    );
-
-    return Boolean(response?.data?.success);
-  } catch (err) {
-    if (process.env.NODE_ENV === "development") {
-      console.warn("[verifyRecaptcha] Google siteverify failed in development; allowing request.", err?.message || err);
-      return true;
-    }
-    console.warn("[verifyRecaptcha] Google siteverify failed.", err?.message || err);
-    return false;
-  }
-};
-
 export const authService = {
-  verifyRecaptcha,
   // ─── Register ──────────────────────────────────────────────────────────────
   async register({ name, email, password, device }) {
     const existing = await userRepository.findByEmail(email);
@@ -242,13 +202,13 @@ export const authService = {
   },
 
   // ─── Google Credential Auth (Google One Tap / GIS ID token) ─────────
-  async loginWithGoogleCredential(credential, device, ip, requestedClientId = null) {
+  async loginWithGoogleCredential(credential, device, ip) {
     const normalizedCredential = normalizeGoogleCredentialInput(credential);
     if (!normalizedCredential?.token) {
       throw new AppError("Google credential is required.", 400);
     }
 
-    const googleClientIds = resolveGoogleClientIds(process.env, requestedClientId);
+    const googleClientIds = resolveGoogleClientIds(process.env);
     if (!googleClientIds.length) {
       throw new AppError("Google authentication is not configured on this server.", 500);
     }
@@ -261,8 +221,7 @@ export const authService = {
       if (normalizedCredential.tokenType === "access_token") {
         const tokenInfo = await googleClient.getTokenInfo(normalizedCredential.token);
         const aud = tokenInfo.aud;
-        const azp = tokenInfo.azp;
-        if (aud && !googleClientIds.includes(aud) && !googleClientIds.includes(azp)) {
+        if (!aud || !googleClientIds.includes(aud)) {
           throw new AppError("Google credential was issued for a different client.", 401);
         }
         payload = {

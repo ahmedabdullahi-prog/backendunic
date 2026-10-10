@@ -43,8 +43,10 @@ import {
   checkUniversityIdSchema,
   confirmUniversityIdSchema,
 } from "../Validators/auth.validator.js";
+import { resolveFrontendUrl } from "../utils/googleAuthConfig.js";
 
 const authRoutes = express.Router();
+const googleFrontendUrl = resolveFrontendUrl(process.env);
 
 /* ─── Authentication ──────────────────────────────────────────────────────── */
 authRoutes.post("/register", registerLimiter, verifyTurnstile, validate(registerSchema), register);
@@ -88,7 +90,7 @@ authRoutes.get(
   "/google/callback",
   (req, res, next) => {
     passport.authenticate("google", { session: false }, async (err, googleUser) => {
-      const clientUrl = (process.env.CLIENT_URL || process.env.FRONTEND_URL || "https://www.unicores.tech").replace(/\/+$/, "");
+      const clientUrl = googleFrontendUrl;
 
       if (err || !googleUser) {
         const msg = encodeURIComponent(err?.message || "Authentication failed");

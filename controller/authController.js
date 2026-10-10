@@ -56,13 +56,13 @@ export const login = catchAsync(async (req, res) => {
 
 // ─── Google OAuth Credential (Google One Tap / @react-oauth/google) ─────────
 export const googleAuthCredential = catchAsync(async (req, res) => {
-  const { credential, deviceId, clientId } = req.body;
+  const { credential, deviceId } = req.body;
   const device = {
     deviceId: deviceId || null,
     userAgent: req.headers["user-agent"] || null,
   };
   const ip = req.ip || req.socket?.remoteAddress;
-  const result = await authService.loginWithGoogleCredential(credential, device, ip, clientId);
+  const result = await authService.loginWithGoogleCredential(credential, device, ip);
   setAuthCookies(res, result.accessToken, result.refreshToken, req);
   return res.status(200).json(
     formatResponse(true, "Google authentication successful.", { user: result.user, accessToken: result.accessToken })
@@ -117,7 +117,7 @@ export const refreshToken = catchAsync(async (req, res) => {
 export const forgotPassword = catchAsync(async (req, res) => {
   await passwordService.forgotPassword(req.body.email);
   return res.status(200).json(
-    formatResponse(true, "If an account exists for that email, a password reset code has been sent.")
+    formatResponse(true, "If an eligible account exists and email delivery is available, password reset instructions will be sent.")
   );
 });
 

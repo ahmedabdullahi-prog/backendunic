@@ -1,4 +1,7 @@
-const isProduction = process.env.NODE_ENV === "production" || process.env.RENDER === "true" || process.env.VERCEL === "1";
+const isProduction = process.env.NODE_ENV === "production" ||
+  process.env.RENDER === "true" ||
+  process.env.VERCEL === "1" ||
+  Boolean(process.env.WEBSITE_SITE_NAME || process.env.WEBSITE_INSTANCE_ID);
 const explicitSecure = process.env.COOKIE_SECURE === "true" || process.env.COOKIE_SECURE === "1";
 const explicitSameSite = process.env.COOKIE_SAMESITE?.trim().toLowerCase();
 

@@ -3,10 +3,13 @@ import AppError from "../utils/AppError.js";
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 const isProduction = () =>
-  process.env.NODE_ENV === "production" || process.env.RENDER === "true" || process.env.VERCEL === "1";
+  process.env.NODE_ENV === "production" ||
+  process.env.RENDER === "true" ||
+  process.env.VERCEL === "1" ||
+  Boolean(process.env.WEBSITE_SITE_NAME || process.env.WEBSITE_INSTANCE_ID);
 
-const isExplicitDevBypass = () =>
-  !isProduction() && String(process.env.TURNSTILE_BYPASS || "").toLowerCase() === "true";
+const isCloudflareTestKey = (value = "") =>
+  /^1x[a-z0-9]+$/i.test(value) || /^2x[a-z0-9]+$/i.test(value);
 
 const extractToken = (req) => {
   const raw =
@@ -38,18 +41,13 @@ export const verifyTurnstile = async (req, res, next) => {
   const secretKey = process.env.TURNSTILE_SECRET_KEY?.trim();
 
   if (!secretKey) {
-    if (isProduction()) {
-      console.error("[Turnstile] TURNSTILE_SECRET_KEY is missing; refusing the request.");
-      return next(new AppError("Human verification is unavailable. Please try again later.", 503));
-    }
-
-    if (isExplicitDevBypass()) {
-      console.warn("[Turnstile] Dev bypass enabled (TURNSTILE_BYPASS=true). Skipping Siteverify.");
-      return next();
-    }
-
-    console.warn("[Turnstile] Secret key is not configured. Set TURNSTILE_SECRET_KEY or TURNSTILE_BYPASS=true for local development.");
+    console.error("[Turnstile] TURNSTILE_SECRET_KEY is missing; refusing the request.");
     return next(new AppError("Human verification is not configured on this server.", 503));
+  }
+
+  if (isProduction() && isCloudflareTestKey(secretKey)) {
+    console.error("[Turnstile] Production environment cannot use Cloudflare test keys.");
+    return next(new AppError("Human verification is not configured correctly for this environment.", 503));
   }
 
   const token = extractToken(req);

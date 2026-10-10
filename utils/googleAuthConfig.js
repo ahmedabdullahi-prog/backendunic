@@ -7,7 +7,7 @@ const normalizeClientIdList = (value) => {
         .filter(Boolean);
 };
 
-export const resolveGoogleClientIds = (env = process.env, requestedClientId = null) => {
+export const resolveGoogleClientIds = (env = process.env) => {
     const ids = [
         env?.GOOGLE_CLIENT_ID,
         env?.VITE_GOOGLE_CLIENT_ID,
@@ -17,30 +17,45 @@ export const resolveGoogleClientIds = (env = process.env, requestedClientId = nu
         .flatMap((value) => normalizeClientIdList(value))
         .filter(Boolean);
 
-    const unique = [...new Set(ids)];
-    const requested = typeof requestedClientId === "string" ? requestedClientId.trim() : "";
-
-    if (!requested) {
-        return unique;
-    }
-
-    if (!unique.includes(requested)) {
-        return [requested, ...unique];
-    }
-
-    return [requested, ...unique.filter((id) => id !== requested)];
+    return [...new Set(ids)];
 };
+
+const isProductionEnvironment = (env) =>
+    env?.NODE_ENV === "production" ||
+    env?.RENDER === "true" ||
+    env?.VERCEL === "1" ||
+    Boolean(env?.WEBSITE_SITE_NAME || env?.WEBSITE_INSTANCE_ID);
 
 export const resolveGoogleCallbackUrl = (env = process.env) => {
     const explicit = env?.GOOGLE_CALLBACK_URL?.trim();
-    if (explicit) return explicit.replace(/\/+$/u, "");
+    const isProduction = isProductionEnvironment(env);
 
-    const serverUrl = String(env?.SERVER_URL || "").trim().replace(/\/+$/u, "");
-    if (serverUrl) {
-        return `${serverUrl}/api/v1/auth/google/callback`;
+    if (explicit) {
+        let callback;
+        try {
+            callback = new URL(explicit);
+        } catch {
+            throw new Error("GOOGLE_CALLBACK_URL must be an absolute HTTP(S) URL.");
+        }
+
+        if (
+            !["http:", "https:"].includes(callback.protocol) ||
+            !callback.hostname ||
+            callback.username ||
+            callback.password ||
+            callback.search ||
+            callback.hash ||
+            callback.pathname !== "/api/v1/auth/google/callback" ||
+            (!callback.hostname.includes(".") && callback.hostname !== "localhost") ||
+            (isProduction && (callback.protocol !== "https:" || callback.hostname === "localhost"))
+        ) {
+            throw new Error("GOOGLE_CALLBACK_URL is not valid for this environment.");
+        }
+
+        return callback.toString().replace(/\/+$/u, "");
     }
 
-    if (env?.NODE_ENV === "production") {
+    if (isProduction) {
         return "https://api.unicores.tech/api/v1/auth/google/callback";
     }
 
@@ -48,14 +63,47 @@ export const resolveGoogleCallbackUrl = (env = process.env) => {
 };
 
 export const resolveFrontendUrl = (env = process.env) => {
-    const explicit = (env?.CLIENT_URL || env?.FRONTEND_URL || "").trim().replace(/\/+$/u, "");
-    if (explicit) return explicit;
-    if (env?.NODE_ENV === "production") return "https://unicores.tech";
-    return "http://localhost:5173";
+    const candidate = (env?.CLIENT_URL || env?.FRONTEND_URL || "").trim();
+    const isProduction = isProductionEnvironment(env);
+    const allowedProductionHosts = new Set(["unicores.tech", "www.unicores.tech"]);
+
+    if (!isProduction) {
+        if (candidate) {
+            try {
+                const localUrl = new URL(candidate);
+                if (
+                    localUrl.protocol === "http:" &&
+                    ["localhost", "127.0.0.1"].includes(localUrl.hostname) &&
+                    !localUrl.username &&
+                    !localUrl.password &&
+                    !localUrl.search &&
+                    !localUrl.hash
+                ) {
+                    return localUrl.origin;
+                }
+            } catch {
+                throw new Error("CLIENT_URL or FRONTEND_URL must be a valid local HTTP URL in development.");
+            }
+        }
+        return "http://localhost:5174";
+    }
+
+    const productionUrl = candidate ? new URL(candidate) : new URL("https://unicores.tech");
+    if (
+        productionUrl.protocol !== "https:" ||
+        !allowedProductionHosts.has(productionUrl.hostname.toLowerCase()) ||
+        productionUrl.username ||
+        productionUrl.password ||
+        productionUrl.search ||
+        productionUrl.hash
+    ) {
+        throw new Error("CLIENT_URL or FRONTEND_URL must use an approved UniCORE production frontend origin.");
+    }
+    return productionUrl.origin;
 };
 
-export const resolveGoogleClientId = (env = process.env, requestedClientId = null) => {
-    return resolveGoogleClientIds(env, requestedClientId)[0] || null;
+export const resolveGoogleClientId = (env = process.env) => {
+    return resolveGoogleClientIds(env)[0] || null;
 };
 
 export const normalizeGoogleCredentialInput = (input) => {

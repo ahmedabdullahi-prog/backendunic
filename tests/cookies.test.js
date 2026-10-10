@@ -8,6 +8,8 @@ describe('auth cookie configuration', () => {
     delete process.env.COOKIE_SAMESITE;
     delete process.env.COOKIE_DOMAIN;
     delete process.env.RENDER;
+    delete process.env.WEBSITE_SITE_NAME;
+    delete process.env.WEBSITE_INSTANCE_ID;
     delete process.env.SERVER_URL;
   });
 
@@ -30,6 +32,18 @@ describe('auth cookie configuration', () => {
     expect(options.secure).toBe(true);
     expect(options.sameSite).toBe('none');
     expect(options.path).toBe('/');
+  });
+
+  it('uses secure cross-site cookies on Azure App Service', async () => {
+    process.env.WEBSITE_SITE_NAME = 'unicore-api-2026';
+    const { setAuthCookies } = await import('../utils/cookies.js');
+    const res = { cookie: vi.fn(), clearCookie: vi.fn() };
+
+    setAuthCookies(res, 'access-token', 'refresh-token');
+
+    const refreshCookieCall = res.cookie.mock.calls.find(([name]) => name === 'refreshToken');
+    expect(refreshCookieCall[2].secure).toBe(true);
+    expect(refreshCookieCall[2].sameSite).toBe('none');
   });
 
   it('derives the cookie domain from the production API domain', async () => {

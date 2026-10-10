@@ -27,27 +27,14 @@ import dns from "dns";
 import mongoose from "mongoose";
 
 import { DateTime } from "luxon";
+import { resolveAllowedOrigins } from "./utils/corsConfig.js";
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
 const httpServer = createServer(app);
 
 
-// ── Allowed origins 
-const defaultOrigins = [
-  "https://www.unicores.tech",
-  "https://unicores.tech",
-  "http://localhost:5173",
-  "http://127.0.0.1:5173"
-];
-
-const envOrigins = [
-  process.env.FRONTEND_URL,
-  process.env.CLIENT_URL,
-  ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(",") : []),
-].filter(Boolean).map(url => url.trim().replace(/\/+$/, ""));
-
-const allowedOrigins = Array.from(new Set([...defaultOrigins, ...envOrigins]));
+const allowedOrigins = resolveAllowedOrigins();
 
 dns.setServers([
   "8.8.8.8",
@@ -58,16 +45,20 @@ app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
 }));
 
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && !allowedOrigins.includes(origin)) {
+    return res.status(403).json({ success: false, message: "Origin is not allowed." });
+  }
+  next();
+});
+
 // ── CORS — must be before routes and cookieParser ─────────────────────────────
 // credentials: true is required for the browser to accept Set-Cookie from the API.
-// The origin function dynamically allows any origin in ALLOWED_ORIGINS so that
-// both localhost and production work without duplicating config.
+// Production origins stay fixed; local development origins are allowlisted separately.
 app.use(cors({
   origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin)) {
-      return callback(null, true);
-    }
-    callback(new Error(`CORS: origin ${origin} is not allowed`));
+    callback(null, !origin || allowedOrigins.includes(origin));
   },
 
   credentials: true,

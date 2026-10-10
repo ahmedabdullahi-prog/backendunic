@@ -1,9 +1,50 @@
 import { describe, it, expect } from "vitest";
 import {
     buildGoogleTokenInfoCandidates,
+    resolveGoogleCallbackUrl,
     resolveGoogleClientId,
     resolveGoogleClientIds,
+    resolveFrontendUrl,
 } from "../utils/googleAuthConfig.js";
+
+describe("resolveGoogleCallbackUrl", () => {
+    it("uses a valid explicit local callback URL", () => {
+        expect(resolveGoogleCallbackUrl({
+            NODE_ENV: "development",
+            GOOGLE_CALLBACK_URL: "http://localhost:3000/api/v1/auth/google/callback",
+        })).toBe("http://localhost:3000/api/v1/auth/google/callback");
+    });
+
+    it("uses the approved production callback when none is configured", () => {
+        expect(resolveGoogleCallbackUrl({ NODE_ENV: "production" }))
+            .toBe("https://api.unicores.tech/api/v1/auth/google/callback");
+        expect(resolveGoogleCallbackUrl({
+            NODE_ENV: "production",
+            GOOGLE_CALLBACK_URL: "https://api.unicores.tech/api/v1/auth/google/callback",
+        })).toBe("https://api.unicores.tech/api/v1/auth/google/callback");
+    });
+
+    it("ignores the malformed legacy SERVER_URL value in development", () => {
+        expect(resolveGoogleCallbackUrl({
+            NODE_ENV: "development",
+            SERVER_URL: "https://api/techpathai.tech",
+        })).toBe("http://localhost:3000/api/v1/auth/google/callback");
+    });
+
+    it("rejects malformed explicit callback hosts", () => {
+        expect(() => resolveGoogleCallbackUrl({
+            NODE_ENV: "development",
+            GOOGLE_CALLBACK_URL: "https://api/techpathai.tech/api/v1/auth/google/callback",
+        })).toThrow("GOOGLE_CALLBACK_URL is not valid for this environment.");
+    });
+
+    it("rejects localhost callbacks in production", () => {
+        expect(() => resolveGoogleCallbackUrl({
+            NODE_ENV: "production",
+            GOOGLE_CALLBACK_URL: "http://localhost:3000/api/v1/auth/google/callback",
+        })).toThrow("GOOGLE_CALLBACK_URL is not valid for this environment.");
+    });
+});
 
 describe("resolveGoogleClientId", () => {
     it("falls back to VITE_GOOGLE_CLIENT_ID when GOOGLE_CLIENT_ID is missing", () => {
@@ -12,17 +53,47 @@ describe("resolveGoogleClientId", () => {
         expect(resolveGoogleClientId(env)).toBe("frontend-client-id");
     });
 
-    it("uses the client ID from the frontend request when provided", () => {
+    it("does not trust client IDs supplied by the frontend request", () => {
         const env = { GOOGLE_CLIENT_ID: "server-client-id" };
 
         expect(resolveGoogleClientIds(env, "frontend-client-id")).toEqual([
-            "frontend-client-id",
             "server-client-id",
         ]);
     });
 
     it("returns null when no Google client ID is configured", () => {
         expect(resolveGoogleClientId({})).toBeNull();
+    });
+});
+
+describe("resolveFrontendUrl", () => {
+    it("does not reuse a production frontend URL in local development", () => {
+        expect(resolveFrontendUrl({
+            NODE_ENV: "development",
+            FRONTEND_URL: "https://unicores.tech",
+        })).toBe("http://localhost:5174");
+    });
+
+    it("uses an explicitly configured local frontend origin", () => {
+        expect(resolveFrontendUrl({
+            NODE_ENV: "development",
+            CLIENT_URL: "http://localhost:5174",
+            FRONTEND_URL: "https://unicores.tech",
+        })).toBe("http://localhost:5174");
+    });
+
+    it("uses the approved production frontend domain", () => {
+        expect(resolveFrontendUrl({
+            NODE_ENV: "production",
+            FRONTEND_URL: "https://www.unicores.tech",
+        })).toBe("https://www.unicores.tech");
+    });
+
+    it("rejects unapproved frontend domains in production", () => {
+        expect(() => resolveFrontendUrl({
+            NODE_ENV: "production",
+            FRONTEND_URL: "https://attacker.example",
+        })).toThrow("CLIENT_URL or FRONTEND_URL must use an approved UniCORE production frontend origin.");
     });
 });
 
