@@ -77,6 +77,31 @@ expect(options.domain).toBe('.unicores.tech');  });
     expect(refreshCookieCall[2].sameSite).toBe('lax');
   });
 
+  it('keeps localhost cookies host-only and lax even if cross-site overrides are set', async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.COOKIE_DOMAIN = '.unicores.tech';
+    process.env.COOKIE_SECURE = 'true';
+    process.env.COOKIE_SAMESITE = 'none';
+
+    const { setAuthCookies, clearAuthCookies } = await import('../utils/cookies.js');
+    const res = { cookie: vi.fn(), clearCookie: vi.fn() };
+    const req = { headers: { host: 'localhost:8080' } };
+
+    setAuthCookies(res, 'access-token', 'refresh-token', req);
+    clearAuthCookies(res, req);
+
+    for (const [, , options] of res.cookie.mock.calls) {
+      expect(options.domain).toBeUndefined();
+      expect(options.secure).toBe(false);
+      expect(options.sameSite).toBe('lax');
+    }
+    for (const [, options] of res.clearCookie.mock.calls) {
+      expect(options.domain).toBeUndefined();
+      expect(options.secure).toBe(false);
+      expect(options.sameSite).toBe('lax');
+    }
+  });
+
   it('uses the .tech cookie domain when the production API uses that domain', async () => {
     process.env.NODE_ENV = 'production';
     process.env.SERVER_URL = 'https://api.unicores.tech';

@@ -3,13 +3,7 @@ const productionOrigins = [
   "https://unicores.tech",
 ];
 
-const developmentOrigins = [
-  ...productionOrigins,
-  "http://localhost:5173",
-  "http://localhost:5174",
-  "http://127.0.0.1:5173",
-  "http://127.0.0.1:5174",
-];
+const developmentOrigins = ["http://localhost:5173"];
 
 export const resolveAllowedOrigins = (env = process.env) => {
   const isProduction =
@@ -27,5 +21,24 @@ export const resolveAllowedOrigins = (env = process.env) => {
     .map((origin) => origin.trim().replace(/\/+$/u, ""))
     .filter(Boolean);
 
-  return [...new Set([...developmentOrigins, ...configuredOrigins])];
+  return [...new Set(configuredOrigins.length ? configuredOrigins : developmentOrigins)];
+};
+
+export const createCorsOptions = (env = process.env) => {
+  const allowedOrigins = resolveAllowedOrigins(env);
+
+  return {
+    origin: (origin, callback) => {
+      callback(null, !origin || allowedOrigins.includes(origin));
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "Cache-Control",
+      "X-Requested-With",
+    ],
+    exposedHeaders: ["Set-Cookie"],
+  };
 };

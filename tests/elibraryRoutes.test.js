@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import publicBookRouter from '../routes/books.js';
 import reservationRouter from '../routes/reservationRoutes.js';
 import cloudinary from '../config/cloudinary.js';
+import { protect } from '../middleware/AuthMiddleware.js';
+import { requireUniversityVerification } from '../middleware/requireUniversityVerification.js';
+import { readEbook } from '../controller/BookController.js';
 
 const hasRoute = (router, method, path) =>
   router.stack.some((layer) => !!layer.route && layer.route.path === path && layer.route.methods[method.toLowerCase()]);
@@ -13,6 +16,18 @@ describe('e-library books router', () => {
 
   it('registers the GET /:id/read endpoint for book streaming', () => {
     expect(hasRoute(publicBookRouter, 'get', '/:id/read')).toBe(true);
+  });
+
+  it('keeps authentication, book.view, and university verification on the read route', () => {
+    const route = publicBookRouter.stack.find(
+      (layer) => layer.route?.path === '/:id/read'
+    ).route;
+    const handlers = route.stack.map((layer) => layer.handle);
+
+    expect(handlers[0]).toBe(protect);
+    expect(handlers[1]).toEqual(expect.any(Function));
+    expect(handlers[2]).toBe(requireUniversityVerification);
+    expect(handlers[3]).toBe(readEbook);
   });
 
   it('generates a signed ebook URL with credentials when requested', async () => {

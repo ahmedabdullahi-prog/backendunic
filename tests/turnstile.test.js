@@ -12,19 +12,20 @@ describe('turnstile middleware', () => {
   });
 
   it('sends the frontend turnstileToken field and configured secret to Siteverify', async () => {
-    process.env.TURNSTILE_SECRET_KEY = 'secret';
+    process.env.TURNSTILE_SECRET_KEY = '1x0000000000000000000000000000000AA';
 
     const { verifyTurnstile } = await import('../middleware/turnstile.middleware.js');
 
     const next = vi.fn();
     const req = {
-      body: { turnstileToken: 'abc123' },
+      body: { turnstileToken: 'XXXX.DUMMY.TOKEN.XXXX' },
       headers: {},
       ip: '127.0.0.1',
       socket: {},
     };
 
     global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
       json: async () => ({ success: true }),
     });
 
@@ -33,8 +34,10 @@ describe('turnstile middleware', () => {
     expect(next).toHaveBeenCalledWith();
     const [url, options] = global.fetch.mock.calls[0];
     expect(url).toBe('https://challenges.cloudflare.com/turnstile/v0/siteverify');
-    expect(new URLSearchParams(options.body).get('secret')).toBe('secret');
-    expect(new URLSearchParams(options.body).get('response')).toBe('abc123');
+    expect(new URLSearchParams(options.body).get('secret'))
+      .toBe('1x0000000000000000000000000000000AA');
+    expect(new URLSearchParams(options.body).get('response'))
+      .toBe('XXXX.DUMMY.TOKEN.XXXX');
   });
 
   it('accepts the legacy cfTurnstileResponse field', async () => {
@@ -51,6 +54,7 @@ describe('turnstile middleware', () => {
     };
 
     global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
       json: async () => ({ success: true }),
     });
 
@@ -105,6 +109,74 @@ describe('turnstile middleware', () => {
     const next = vi.fn();
 
     await verifyTurnstile({ body: {}, headers: {}, ip: '127.0.0.1', socket: {} }, {}, next);
+
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({
+      statusCode: 503,
+      message: 'Human verification is not configured correctly for this environment.',
+    }));
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid Turnstile token', async () => {
+    process.env.TURNSTILE_SECRET_KEY = 'secret';
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: false, 'error-codes': ['invalid-input-response'] }),
+    });
+
+    const { verifyTurnstile } = await import('../middleware/turnstile.middleware.js');
+    const next = vi.fn();
+
+    await verifyTurnstile({
+      body: { turnstileToken: 'invalid-token' },
+      headers: {},
+      ip: '127.0.0.1',
+      socket: {},
+    }, {}, next);
+
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({
+      statusCode: 400,
+      message: 'Human verification failed. Please try again.',
+    }));
+  });
+
+  it('fails safely when Cloudflare Siteverify returns an unsuccessful HTTP response', async () => {
+    process.env.TURNSTILE_SECRET_KEY = 'secret';
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: true }),
+    });
+
+    const { verifyTurnstile } = await import('../middleware/turnstile.middleware.js');
+    const next = vi.fn();
+
+    await verifyTurnstile({
+      body: { turnstileToken: 'test-token' },
+      headers: {},
+      ip: '127.0.0.1',
+      socket: {},
+    }, {}, next);
+
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({
+      statusCode: 503,
+      message: 'Turnstile verification service unavailable.',
+    }));
+  });
+
+  it('rejects Cloudflare test secrets in production', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.TURNSTILE_SECRET_KEY = '3x0000000000000000000000000000000AA';
+
+    const { verifyTurnstile } = await import('../middleware/turnstile.middleware.js');
+    const next = vi.fn();
+
+    await verifyTurnstile({
+      body: { turnstileToken: 'XXXX.DUMMY.TOKEN.XXXX' },
+      headers: {},
+      ip: '127.0.0.1',
+      socket: {},
+    }, {}, next);
 
     expect(next).toHaveBeenCalledWith(expect.objectContaining({
       statusCode: 503,

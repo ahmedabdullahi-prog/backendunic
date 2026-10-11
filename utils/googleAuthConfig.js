@@ -59,7 +59,7 @@ export const resolveGoogleCallbackUrl = (env = process.env) => {
         return "https://api.unicores.tech/api/v1/auth/google/callback";
     }
 
-    return "http://localhost:3000/api/v1/auth/google/callback";
+    return "http://localhost:8080/api/v1/auth/google/callback";
 };
 
 export const resolveFrontendUrl = (env = process.env) => {
@@ -85,7 +85,7 @@ export const resolveFrontendUrl = (env = process.env) => {
                 throw new Error("CLIENT_URL or FRONTEND_URL must be a valid local HTTP URL in development.");
             }
         }
-        return "http://localhost:5174";
+        return "http://localhost:5173";
     }
 
     const productionUrl = candidate ? new URL(candidate) : new URL("https://unicores.tech");

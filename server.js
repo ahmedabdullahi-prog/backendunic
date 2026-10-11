@@ -27,10 +27,15 @@ import dns from "dns";
 import mongoose from "mongoose";
 
 import { DateTime } from "luxon";
-import { resolveAllowedOrigins } from "./utils/corsConfig.js";
+import { createCorsOptions, resolveAllowedOrigins } from "./utils/corsConfig.js";
 
 const app = express();
-const port = Number(process.env.PORT) || 3000;
+const isProductionDeployment =
+  process.env.NODE_ENV === "production" ||
+  process.env.RENDER === "true" ||
+  process.env.VERCEL === "1" ||
+  Boolean(process.env.WEBSITE_SITE_NAME || process.env.WEBSITE_INSTANCE_ID);
+const port = Number(process.env.PORT) || (isProductionDeployment ? 3000 : 8080);
 const httpServer = createServer(app);
 
 
@@ -56,33 +61,7 @@ app.use((req, res, next) => {
 // ── CORS — must be before routes and cookieParser ─────────────────────────────
 // credentials: true is required for the browser to accept Set-Cookie from the API.
 // Production origins stay fixed; local development origins are allowlisted separately.
-app.use(cors({
-  origin: (origin, callback) => {
-    callback(null, !origin || allowedOrigins.includes(origin));
-  },
-
-  credentials: true,
-
-  methods: [
-    "GET",
-    "POST",
-    "PUT",
-    "PATCH",
-    "DELETE",
-    "OPTIONS"
-  ],
-
-  allowedHeaders: [
-    "Content-Type",
-    "Authorization",
-    "Cache-Control",
-    "X-Requested-With"
-  ],
-
-  exposedHeaders: [
-    "Set-Cookie"
-  ]
-}));
+app.use(cors(createCorsOptions()));
 
 // ── Static uploads ────────────────────────────────────────────────────────────
 app.use("/uploads", (req, res, next) => {

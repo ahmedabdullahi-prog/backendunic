@@ -23,7 +23,7 @@ export const getAuthCookieOptions = (extra = {}, req = null) => {
   const secure = isLocalRequest
     ? requestIsSecure
     : isProduction || explicitSecure || requestIsSecure;
-  const sameSite = explicitSameSite || (secure ? "none" : "lax");
+  const sameSite = isLocalRequest ? "lax" : explicitSameSite || (secure ? "none" : "lax");
   let domain;
 
   if (isProduction && !isLocalRequest) {

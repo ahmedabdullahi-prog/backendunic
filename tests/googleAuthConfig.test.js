@@ -28,7 +28,7 @@ describe("resolveGoogleCallbackUrl", () => {
         expect(resolveGoogleCallbackUrl({
             NODE_ENV: "development",
             SERVER_URL: "https://api/techpathai.tech",
-        })).toBe("http://localhost:3000/api/v1/auth/google/callback");
+        })).toBe("http://localhost:8080/api/v1/auth/google/callback");
     });
 
     it("rejects malformed explicit callback hosts", () => {
@@ -71,15 +71,15 @@ describe("resolveFrontendUrl", () => {
         expect(resolveFrontendUrl({
             NODE_ENV: "development",
             FRONTEND_URL: "https://unicores.tech",
-        })).toBe("http://localhost:5174");
+        })).toBe("http://localhost:5173");
     });
 
     it("uses an explicitly configured local frontend origin", () => {
         expect(resolveFrontendUrl({
             NODE_ENV: "development",
-            CLIENT_URL: "http://localhost:5174",
+            CLIENT_URL: "http://localhost:5173",
             FRONTEND_URL: "https://unicores.tech",
-        })).toBe("http://localhost:5174");
+        })).toBe("http://localhost:5173");
     });
 
     it("uses the approved production frontend domain", () => {
