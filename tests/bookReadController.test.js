@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   getSignedEbookUrl: vi.fn(),
 }));
 
+const BOOK_ID = "507f1f77bcf86cd799439011";
+
 vi.mock("../model/Book.js", () => ({
   default: { findOne: vi.fn() },
 }));
@@ -26,6 +28,7 @@ const { readEbook } = await import("../controller/BookController.js");
 
 const createResponse = () => ({
   headers: {},
+  once: vi.fn(),
   setHeader(name, value) {
     this.headers[name] = value;
   },
@@ -34,6 +37,21 @@ const createResponse = () => ({
     return this;
   },
 });
+
+const createRequest = () => {
+  const request = {
+    on: vi.fn((event, handler) => {
+      if (event === "error") request.errorHandler = handler;
+      return request;
+    }),
+    setTimeout: vi.fn().mockReturnThis(),
+    destroy: vi.fn((error) => {
+      if (error) request.errorHandler?.(error);
+      return request;
+    }),
+  };
+  return request;
+};
 
 describe("readEbook", () => {
   beforeEach(() => {
@@ -46,7 +64,7 @@ describe("readEbook", () => {
     const next = vi.fn();
 
     await readEbook({
-      params: { id: "missing-book" },
+      params: { id: BOOK_ID },
       user: { isUniversityVerified: true },
     }, createResponse(), next);
 
@@ -56,12 +74,27 @@ describe("readEbook", () => {
     }));
   });
 
-  it("returns a clear 404 when the book has no PDF reference", async () => {
-    Book.findOne.mockResolvedValue({ title: "Test book", ebookFile: {} });
+  it("returns 404 for malformed book IDs without querying the database", async () => {
     const next = vi.fn();
 
     await readEbook({
-      params: { id: "book-without-pdf" },
+      params: { id: "not-an-object-id" },
+      user: { isUniversityVerified: true },
+    }, createResponse(), next);
+
+    expect(Book.findOne).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({
+      statusCode: 404,
+      message: "Book not found",
+    }));
+  });
+
+  it("returns a clear 404 when the book has no PDF reference", async () => {
+    Book.findOne.mockResolvedValue({ _id: BOOK_ID, title: "Test book", ebookFile: {} });
+    const next = vi.fn();
+
+    await readEbook({
+      params: { id: BOOK_ID },
       user: { isUniversityVerified: true },
     }, createResponse(), next);
 
@@ -87,14 +120,15 @@ describe("readEbook", () => {
       pipe: vi.fn(),
       on: vi.fn().mockReturnThis(),
     };
+    const request = createRequest();
     mocks.get.mockImplementation((url, options, callback) => {
       callback(upstream);
-      return { on: vi.fn() };
+      return request;
     });
     const req = {
-      params: { id: "book-id" },
+      params: { id: BOOK_ID },
       headers: { range: "bytes=0-7" },
-      user: { isUniversityVerified: true },
+      user: { role: "student", isUniversityVerified: true },
     };
     const res = createResponse();
     const next = vi.fn();
@@ -106,17 +140,101 @@ describe("readEbook", () => {
       { headers: { range: "bytes=0-7" } },
       expect.any(Function)
     );
+    expect(mocks.getSignedEbookUrl).toHaveBeenCalledWith("private-book-id", {
+      resourceType: "raw",
+      expiresInSeconds: 120,
+    });
     expect(res.headers["Content-Type"]).toBe("application/pdf");
     expect(res.headers["Content-Length"]).toBe("8");
     expect(res.headers["Content-Range"]).toBe("bytes 0-7/100");
     expect(res.headers["Accept-Ranges"]).toBe("bytes");
     expect(res.statusCode).toBe(206);
     expect(upstream.pipe).toHaveBeenCalledWith(res);
+    expect(res.once).toHaveBeenCalledWith("close", expect.any(Function));
+    expect(request.setTimeout).toHaveBeenCalledWith(15_000, expect.any(Function));
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it("uses the Cloudinary resource type stored with the ebook", async () => {
+    Book.findOne.mockResolvedValue({
+      _id: BOOK_ID,
+      title: "Test book",
+      ebookFile: { publicId: "legacy-book-id", resourceType: "image" },
+    });
+    const upstream = {
+      statusCode: 200,
+      headers: {},
+      pipe: vi.fn(),
+      on: vi.fn().mockReturnThis(),
+    };
+    mocks.get.mockImplementation((url, options, callback) => {
+      callback(upstream);
+      return createRequest();
+    });
+
+    await readEbook({
+      params: { id: BOOK_ID },
+      headers: {},
+      user: { role: "student", isUniversityVerified: true },
+    }, createResponse(), vi.fn());
+
+    expect(mocks.getSignedEbookUrl).toHaveBeenCalledWith("legacy-book-id", {
+      resourceType: "image",
+      expiresInSeconds: 120,
+    });
+  });
+
+  it("rejects invalid stored Cloudinary references without contacting storage", async () => {
+    Book.findOne.mockResolvedValue({
+      _id: BOOK_ID,
+      title: "Test book",
+      ebookFile: { publicId: "https://res.cloudinary.com/example/book.pdf", resourceType: "raw" },
+    });
+    const next = vi.fn();
+
+    await readEbook({
+      params: { id: BOOK_ID },
+      headers: {},
+      user: { role: "student", isUniversityVerified: true },
+    }, createResponse(), next);
+
+    expect(mocks.getSignedEbookUrl).not.toHaveBeenCalled();
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({
+      statusCode: 500,
+      message: "PDF storage reference is invalid.",
+    }));
+  });
+
+  it("times out Cloudinary retrieval and returns a gateway error", async () => {
+    Book.findOne.mockResolvedValue({
+      _id: BOOK_ID,
+      title: "Test book",
+      ebookFile: { publicId: "private-book-id", resourceType: "raw" },
+    });
+    const request = createRequest();
+    mocks.get.mockReturnValue(request);
+    const next = vi.fn();
+
+    await readEbook({
+      params: { id: BOOK_ID },
+      headers: {},
+      user: { role: "student", isUniversityVerified: true },
+    }, createResponse(), next);
+
+    const [, onTimeout] = request.setTimeout.mock.calls[0];
+    onTimeout();
+
+    expect(request.destroy).toHaveBeenCalledWith(expect.objectContaining({ code: "ETIMEDOUT" }));
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({
+      statusCode: 502,
+      message: "Failed to retrieve PDF from storage.",
+    }));
   });
 
   it("returns a generic 404 when the private storage object is missing", async () => {
     Book.findOne.mockResolvedValue({
+      _id: BOOK_ID,
       title: "Test book",
       ebookFile: { publicId: "private-book-id" },
     });
@@ -126,12 +244,12 @@ describe("readEbook", () => {
     };
     mocks.get.mockImplementation((url, options, callback) => {
       callback(upstream);
-      return { on: vi.fn() };
+      return createRequest();
     });
     const next = vi.fn();
 
     await readEbook({
-      params: { id: "book-id" },
+      params: { id: BOOK_ID },
       headers: {},
       user: { isUniversityVerified: true },
     }, createResponse(), next);
@@ -145,6 +263,7 @@ describe("readEbook", () => {
 
   it("returns a generic upstream failure for non-missing storage errors", async () => {
     Book.findOne.mockResolvedValue({
+      _id: BOOK_ID,
       title: "Test book",
       ebookFile: { publicId: "private-book-id" },
     });
@@ -154,12 +273,12 @@ describe("readEbook", () => {
     };
     mocks.get.mockImplementation((url, options, callback) => {
       callback(upstream);
-      return { on: vi.fn() };
+      return createRequest();
     });
     const next = vi.fn();
 
     await readEbook({
-      params: { id: "book-id" },
+      params: { id: BOOK_ID },
       headers: {},
       user: { isUniversityVerified: true },
     }, createResponse(), next);
@@ -175,7 +294,7 @@ describe("readEbook", () => {
     const next = vi.fn();
 
     await readEbook({
-      params: { id: "book-id" },
+      params: { id: BOOK_ID },
       user: { isUniversityVerified: false },
     }, createResponse(), next);
 
