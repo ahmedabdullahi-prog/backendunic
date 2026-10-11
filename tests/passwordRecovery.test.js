@@ -86,7 +86,7 @@ describe("password recovery", () => {
     expect(storedToken.tokenHash).not.toBe(code);
     await expect(bcrypt.compare(code, storedToken.tokenHash)).resolves.toBe(true);
     expect(resetUrl).toBe(
-      `http://localhost:5174/forgot-password#email=user%40example.com&code=${code}`
+      `http://localhost:5173/forgot-password#email=user%40example.com&code=${code}`
     );
     expect(new URL(resetUrl).search).toBe("");
   });

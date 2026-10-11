@@ -34,7 +34,7 @@ describe("password reset email", () => {
 
   it("sends a styled message, useful text fallback, reset link, and actual code", async () => {
     const { sendPasswordResetEmail } = await import("../services/emailService.js");
-    const resetUrl = "http://localhost:5174/forgot-password#email=test%40example.test&code=654321";
+    const resetUrl = "http://localhost:5173/forgot-password#email=test%40example.test&code=654321";
     const code = "654321";
 
     await sendPasswordResetEmail("test@example.test", "Local Test", code, resetUrl);
@@ -54,7 +54,7 @@ describe("password reset email", () => {
     process.env.SMTP_FROM = "local-sender@example.test";
     const { sendPasswordResetEmail } = await import("../services/emailService.js");
 
-    await sendPasswordResetEmail("test@example.test", "Local Test", "654321", "http://localhost:5174/forgot-password");
+    await sendPasswordResetEmail("test@example.test", "Local Test", "654321", "http://localhost:5173/forgot-password");
 
     expect(sendMail.mock.calls[0][0].from).toEqual({
       name: "UNICORE",
@@ -67,7 +67,7 @@ describe("password reset email", () => {
     process.env.SMTP_FROM = "legacy@example.test";
     const { sendPasswordResetEmail } = await import("../services/emailService.js");
 
-    await sendPasswordResetEmail("test@example.test", "Local Test", "654321", "http://localhost:5174/forgot-password");
+    await sendPasswordResetEmail("test@example.test", "Local Test", "654321", "http://localhost:5173/forgot-password");
 
     expect(sendMail.mock.calls[0][0].from.address).toBe("preferred@example.test");
   });

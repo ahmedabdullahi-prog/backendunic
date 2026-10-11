@@ -437,6 +437,16 @@ export const readEbook = async (req, res, next) => {
     };
 
     const request = https.get(signedUrl, options, (upstream) => {
+      if (upstream.statusCode === 416) {
+        upstream.resume();
+        res.setHeader("Accept-Ranges", upstream.headers["accept-ranges"] || "bytes");
+        if (upstream.headers["content-range"]) {
+          res.setHeader("Content-Range", upstream.headers["content-range"]);
+        }
+        res.setHeader("Content-Length", "0");
+        return res.status(416).end();
+      }
+
       if (upstream.statusCode !== 200 && upstream.statusCode !== 206) {
         upstream.resume();
         if (upstream.statusCode === 404) {
@@ -465,9 +475,7 @@ export const readEbook = async (req, res, next) => {
       if (upstream.headers["content-range"]) {
         res.setHeader("Content-Range", upstream.headers["content-range"]);
       }
-      if (upstream.headers["accept-ranges"]) {
-        res.setHeader("Accept-Ranges", upstream.headers["accept-ranges"]);
-      }
+      res.setHeader("Accept-Ranges", upstream.headers["accept-ranges"] || "bytes");
 
       upstream.on("error", (err) => {
         handleUpstreamFailure(err);

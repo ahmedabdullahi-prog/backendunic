@@ -8,8 +8,16 @@ const isProduction = () =>
   process.env.VERCEL === "1" ||
   Boolean(process.env.WEBSITE_SITE_NAME || process.env.WEBSITE_INSTANCE_ID);
 
+const CLOUDFLARE_TEST_SECRET_KEYS = new Set([
+  "1x0000000000000000000000000000000AA",
+  "2x0000000000000000000000000000000AA",
+  "3x0000000000000000000000000000000AA",
+]);
+
 const isCloudflareTestKey = (value = "") =>
-  /^1x[a-z0-9]+$/i.test(value) || /^2x[a-z0-9]+$/i.test(value);
+  [...CLOUDFLARE_TEST_SECRET_KEYS].some(
+    (testKey) => testKey.toLowerCase() === value.toLowerCase()
+  );
 
 const extractToken = (req) => {
   const raw =
@@ -68,6 +76,10 @@ export const verifyTurnstile = async (req, res, next) => {
         remoteip: req.ip || req.socket?.remoteAddress || "",
       }),
     });
+
+    if (!response.ok) {
+      throw new Error(`Cloudflare Siteverify returned HTTP ${response.status}`);
+    }
 
     const data = await response.json();
     const errorCodes = Array.isArray(data["error-codes"]) ? data["error-codes"] : [];

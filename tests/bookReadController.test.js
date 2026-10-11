@@ -36,6 +36,7 @@ const createResponse = () => ({
     this.statusCode = code;
     return this;
   },
+  end: vi.fn(),
 });
 
 const createRequest = () => {
@@ -155,6 +156,75 @@ describe("readEbook", () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it("streams a full PDF response and advertises byte-range support", async () => {
+    Book.findOne.mockResolvedValue({
+      title: "Test book",
+      ebookFile: { publicId: "private-book-id" },
+    });
+    const upstream = {
+      statusCode: 200,
+      headers: { "content-length": "100" },
+      pipe: vi.fn(),
+      on: vi.fn().mockReturnThis(),
+    };
+    mocks.get.mockImplementation((url, options, callback) => {
+      callback(upstream);
+      return createRequest();
+    });
+    const res = createResponse();
+    const next = vi.fn();
+
+    await readEbook({
+      params: { id: BOOK_ID },
+      headers: {},
+      user: { role: "student", isUniversityVerified: true },
+    }, res, next);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["Content-Type"]).toBe("application/pdf");
+    expect(res.headers["Content-Length"]).toBe("100");
+    expect(res.headers["Accept-Ranges"]).toBe("bytes");
+    expect(upstream.pipe).toHaveBeenCalledWith(res);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("returns 416 with range headers when Cloudinary rejects an unsatisfiable range", async () => {
+    Book.findOne.mockResolvedValue({
+      title: "Test book",
+      ebookFile: { publicId: "private-book-id" },
+    });
+    const upstream = {
+      statusCode: 416,
+      headers: {
+        "content-range": "bytes */100",
+        "accept-ranges": "bytes",
+      },
+      resume: vi.fn(),
+      pipe: vi.fn(),
+    };
+    mocks.get.mockImplementation((url, options, callback) => {
+      callback(upstream);
+      return createRequest();
+    });
+    const res = createResponse();
+    const next = vi.fn();
+
+    await readEbook({
+      params: { id: BOOK_ID },
+      headers: { range: "bytes=100-" },
+      user: { role: "student", isUniversityVerified: true },
+    }, res, next);
+
+    expect(res.statusCode).toBe(416);
+    expect(res.headers["Content-Range"]).toBe("bytes */100");
+    expect(res.headers["Accept-Ranges"]).toBe("bytes");
+    expect(res.headers["Content-Length"]).toBe("0");
+    expect(res.end).toHaveBeenCalledOnce();
+    expect(upstream.resume).toHaveBeenCalledOnce();
+    expect(upstream.pipe).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it("uses the Cloudinary resource type stored with the ebook", async () => {
     Book.findOne.mockResolvedValue({
       _id: BOOK_ID,
@@ -230,6 +300,30 @@ describe("readEbook", () => {
       statusCode: 502,
       message: "Failed to retrieve PDF from storage.",
     }));
+  });
+
+  it("cancels the Cloudinary request when the client disconnects", async () => {
+    Book.findOne.mockResolvedValue({
+      _id: BOOK_ID,
+      title: "Test book",
+      ebookFile: { publicId: "private-book-id" },
+    });
+    const request = createRequest();
+    mocks.get.mockReturnValue(request);
+    const res = createResponse();
+    const next = vi.fn();
+
+    await readEbook({
+      params: { id: BOOK_ID },
+      headers: {},
+      user: { role: "student", isUniversityVerified: true },
+    }, res, next);
+
+    const [, onClose] = res.once.mock.calls[0];
+    onClose();
+
+    expect(request.destroy).toHaveBeenCalledOnce();
+    expect(next).not.toHaveBeenCalled();
   });
 
   it("returns a generic 404 when the private storage object is missing", async () => {
