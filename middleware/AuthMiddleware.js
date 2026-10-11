@@ -20,11 +20,8 @@ const ROLE_HIERARCHY = {
  * Authentication Middleware: Verifies the JWT access token
  */
 export const protect = catchAsync(async (req, res, next) => {
-    const accessToken =
-        req.cookies?.accessToken ||
-        (req.headers.authorization?.startsWith("Bearer ")
-            ? req.headers.authorization.split(" ")[1]
-            : null);
+    const bearerToken = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+    const accessToken = bearerToken || req.cookies?.accessToken;
 
     if (!accessToken) {
         throw new AppError("You are not logged in.", 401);

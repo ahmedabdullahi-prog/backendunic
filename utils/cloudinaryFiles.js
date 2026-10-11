@@ -75,9 +75,12 @@ export const deleteCloudinaryResource = async (publicId, resourceType = "raw", t
  * This should NEVER be sent to the client directly — only fetched
  * server-side and streamed/piped to the response (see readEbook controller).
  */
-export const getSignedEbookUrl = (publicId, { format = "pdf", expiresInSeconds = 60 } = {}) =>
+export const getSignedEbookUrl = (
+  publicId,
+  { format = "pdf", resourceType = "raw", expiresInSeconds = 60 } = {}
+) =>
   cloudinary.utils.private_download_url(publicId, format, {
-    resource_type: "raw",
+    resource_type: resourceType,
     type: "authenticated",
     expires_at: Math.floor(Date.now() / 1000) + expiresInSeconds,
   });

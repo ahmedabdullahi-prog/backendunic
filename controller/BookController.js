@@ -1,4 +1,5 @@
 import fs from "fs";
+import mongoose from "mongoose";
 import Book from "../model/Book.js";
 import { AppError } from "../utils/AppError.js";
 import {
@@ -70,6 +71,9 @@ const WRITABLE_FIELDS = [
   "availableCopies",
   "status",
 ];
+
+const EBOOK_RESOURCE_TYPES = new Set(["raw", "image", "video"]);
+const EBOOK_REQUEST_TIMEOUT_MS = 15_000;
 
 const pickWritableFields = (body) => {
   const data = {};
@@ -366,6 +370,10 @@ export const readEbook = async (req, res, next) => {
     if (!req.user?.isUniversityVerified && req.user?.role !== "admin") {
       return next(new AppError("University verification required", 403));
     }
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return next(new AppError("Book not found", 404));
+    }
+
     const book = await Book.findOne({
       _id: req.params.id,
       status: "active",
@@ -375,15 +383,28 @@ export const readEbook = async (req, res, next) => {
     if (!book) return next(new AppError("Book not found", 404));
     if (!book.ebookFile?.publicId) return next(new AppError("No PDF available for this book", 404));
 
-    const signedUrl = getSignedEbookUrl(book.ebookFile.publicId, { expiresInSeconds: 120 });
+    if (typeof book.ebookFile.publicId !== "string") {
+      return next(new AppError("PDF storage reference is invalid.", 500));
+    }
+    const publicId = book.ebookFile.publicId.trim();
+    const resourceType = book.ebookFile.resourceType || "raw";
+    if (
+      !publicId ||
+      /^https?:\/\//i.test(publicId) ||
+      /[\u0000-\u001f]/u.test(publicId) ||
+      !EBOOK_RESOURCE_TYPES.has(resourceType)
+    ) {
+      console.error("[BookRead] Invalid Cloudinary ebook reference", {
+        bookId: String(book._id),
+        resourceType,
+      });
+      return next(new AppError("PDF storage reference is invalid.", 500));
+    }
 
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader(
-      "Content-Disposition",
-      `inline; filename="${encodeURIComponent(book.title)}.pdf"`
-    );
-    // Never let the browser or a CDN cache the private stream
-    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const signedUrl = getSignedEbookUrl(publicId, {
+      resourceType,
+      expiresInSeconds: 120,
+    });
 
     const options = {};
     if (req.headers.range) {
@@ -391,15 +412,45 @@ export const readEbook = async (req, res, next) => {
     }
 
     const https = await import("https");
-    https.get(signedUrl, options, (upstream) => {
+    let failureHandled = false;
+    const handleUpstreamFailure = (
+      err,
+      statusCode = 502,
+      message = "Failed to retrieve PDF from storage.",
+      upstreamStatusCode
+    ) => {
+      if (failureHandled) return;
+      failureHandled = true;
+      console.error("[BookRead] Cloudinary PDF retrieval failed", {
+        bookId: String(book._id),
+        resourceType,
+        responseStatus: statusCode,
+        upstreamStatusCode,
+        errorCode: err?.code,
+        errorName: err?.name,
+      });
+      if (res.headersSent) {
+        res.destroy(err);
+        return;
+      }
+      next(new AppError(message, statusCode));
+    };
+
+    const request = https.get(signedUrl, options, (upstream) => {
       if (upstream.statusCode !== 200 && upstream.statusCode !== 206) {
         upstream.resume();
         if (upstream.statusCode === 404) {
-          return next(new AppError("PDF file is unavailable in storage.", 404));
+          return handleUpstreamFailure(null, 404, "PDF file is unavailable in storage.", upstream.statusCode);
         }
-        return next(new AppError("Failed to retrieve PDF from storage.", 502));
+        return handleUpstreamFailure(null, 502, undefined, upstream.statusCode);
       }
 
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader(
+        "Content-Disposition",
+        `inline; filename="${encodeURIComponent(book.title)}.pdf"`
+      );
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
       res.status(upstream.statusCode);
       if (upstream.headers["content-length"]) {
         res.setHeader("Content-Length", upstream.headers["content-length"]);
@@ -412,19 +463,19 @@ export const readEbook = async (req, res, next) => {
       }
 
       upstream.on("error", (err) => {
-        if (res.headersSent) {
-          res.destroy(err);
-          return;
-        }
-        next(new AppError("Failed to retrieve PDF from storage.", 502));
+        handleUpstreamFailure(err);
       });
       upstream.pipe(res);
-    }).on("error", (err) => {
-      if (res.headersSent) {
-        res.destroy(err);
-        return;
-      }
-      return next(new AppError("Failed to retrieve PDF from storage.", 502));
+    });
+
+    request.setTimeout(EBOOK_REQUEST_TIMEOUT_MS, () => {
+      const timeoutError = new Error("Cloudinary PDF request timed out");
+      timeoutError.code = "ETIMEDOUT";
+      request.destroy(timeoutError);
+    });
+    request.on("error", (err) => handleUpstreamFailure(err));
+    res.once("close", () => {
+      if (!res.writableEnded) request.destroy();
     });
   } catch (err) {
     next(err);
