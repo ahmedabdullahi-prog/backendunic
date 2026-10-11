@@ -9,6 +9,7 @@ import Bookmark from "../model/Bookmark.js";
 import Note from "../model/Note.js";
 import { protect } from "../middleware/AuthMiddleware.js";
 import { authorize } from "../middleware/authorize.js";
+import { requirePermission } from "../middleware/Rbac.js";
 import { uploadBookFiles } from "../UploadBooks.js";
 import { requireUniversityVerification } from "../middleware/requireUniversityVerification.js";
 import {
@@ -128,7 +129,13 @@ publicBookRouter.get("/recommendations/personalized", protect, getPersonalizedRe
 // Public book listing and details
 publicBookRouter.get("/", listPublicBooks);
 publicBookRouter.get("/:id", getPublicBook);
-publicBookRouter.get("/:id/read", protect, requireUniversityVerification, readEbook);
+publicBookRouter.get(
+    "/:id/read",
+    protect,
+    requirePermission("book.view"),
+    requireUniversityVerification,
+    readEbook
+);
 
 // User-specific endpoints
 publicBookRouter.get("/favorites/mine", protect, async (req, res) => {

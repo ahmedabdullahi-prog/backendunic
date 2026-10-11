@@ -442,6 +442,13 @@ export const readEbook = async (req, res, next) => {
         if (upstream.statusCode === 404) {
           return handleUpstreamFailure(null, 404, "PDF file is unavailable in storage.", upstream.statusCode);
         }
+        if (upstream.statusCode === 429) {
+          const retryAfter = upstream.headers["retry-after"];
+          if (typeof retryAfter === "string" && /^\d+$/u.test(retryAfter)) {
+            res.setHeader("Retry-After", retryAfter);
+          }
+          return handleUpstreamFailure(null, 503, "PDF storage is temporarily unavailable.", upstream.statusCode);
+        }
         return handleUpstreamFailure(null, 502, undefined, upstream.statusCode);
       }
 

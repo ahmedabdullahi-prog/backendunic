@@ -247,12 +247,13 @@ describe("readEbook", () => {
       return createRequest();
     });
     const next = vi.fn();
+    const res = createResponse();
 
     await readEbook({
       params: { id: BOOK_ID },
       headers: {},
       user: { isUniversityVerified: true },
-    }, createResponse(), next);
+    }, res, next);
 
     expect(upstream.resume).toHaveBeenCalledOnce();
     expect(next).toHaveBeenCalledWith(expect.objectContaining({
@@ -261,29 +262,73 @@ describe("readEbook", () => {
     }));
   });
 
-  it("returns a generic upstream failure for non-missing storage errors", async () => {
+  it.each([
+    [401, 502],
+    [403, 502],
+    [500, 502],
+    [503, 502],
+    [429, 503],
+  ])(
+    "maps Cloudinary HTTP %i to UniCORE HTTP %i without confusing it with user authentication",
+    async (statusCode, expectedStatus) => {
+      Book.findOne.mockResolvedValue({
+        _id: BOOK_ID,
+        title: "Test book",
+        ebookFile: { publicId: "private-book-id" },
+      });
+      const upstream = {
+        statusCode,
+        headers: statusCode === 429 ? { "retry-after": "30" } : {},
+        resume: vi.fn(),
+      };
+      mocks.get.mockImplementation((url, options, callback) => {
+        callback(upstream);
+        return createRequest();
+      });
+      const next = vi.fn();
+      const res = createResponse();
+
+      await readEbook({
+        params: { id: BOOK_ID },
+        headers: {},
+        user: { isUniversityVerified: true },
+      }, res, next);
+
+      expect(upstream.resume).toHaveBeenCalledOnce();
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({
+        statusCode: expectedStatus,
+      }));
+      if (statusCode === 429) {
+        expect(res.headers["Retry-After"]).toBe("30");
+        expect(next).toHaveBeenCalledWith(expect.objectContaining({
+          message: "PDF storage is temporarily unavailable.",
+        }));
+      } else {
+        expect(next).toHaveBeenCalledWith(expect.objectContaining({
+          message: "Failed to retrieve PDF from storage.",
+        }));
+      }
+    }
+  );
+
+  it("maps Cloudinary network failures to a gateway error", async () => {
     Book.findOne.mockResolvedValue({
       _id: BOOK_ID,
       title: "Test book",
       ebookFile: { publicId: "private-book-id" },
     });
-    const upstream = {
-      statusCode: 403,
-      resume: vi.fn(),
-    };
-    mocks.get.mockImplementation((url, options, callback) => {
-      callback(upstream);
-      return createRequest();
-    });
+    const request = createRequest();
+    mocks.get.mockReturnValue(request);
     const next = vi.fn();
 
     await readEbook({
       params: { id: BOOK_ID },
       headers: {},
-      user: { isUniversityVerified: true },
+      user: { role: "student", isUniversityVerified: true },
     }, createResponse(), next);
 
-    expect(upstream.resume).toHaveBeenCalledOnce();
+    request.errorHandler(Object.assign(new Error("network error"), { code: "ECONNRESET" }));
+
     expect(next).toHaveBeenCalledWith(expect.objectContaining({
       statusCode: 502,
       message: "Failed to retrieve PDF from storage.",
