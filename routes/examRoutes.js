@@ -4,6 +4,22 @@ import { protect } from "../middleware/AuthMiddleware.js";
 import { protectTeacher } from "../middleware/ProtectTeacher.js";
 import gradingRoutes from "./gradingRoutes.js";
 import {
+  createExamGuardLaunchTicket,
+  redeemExamGuardLaunchTicket,
+} from "../controller/ExamLaunchController.js";
+import { runStudentExamCode } from "../controller/ExamCodeController.js";
+import {
+  getStudentExamDetails,
+  getStudentExams,
+} from "../controller/StudentExamController.js";
+import {
+  launchTicketIssueLimiter,
+  launchTicketIssueUserLimiter,
+  launchTicketRedeemLimiter,
+  examCodeRunLimiter,
+  examProctorHeartbeatLimiter,
+} from "../middleware/rateLimiter.js";
+import {
   createExam,
   getTeacherExams,
   getExamSubmissions,
@@ -20,6 +36,7 @@ import {
   gradeSubmission,
   validateExamToken,
   startExamSession,
+  getExamSessionStatus,
   submitExam,
   logCheating,
   autosaveExam,
@@ -56,13 +73,39 @@ router.get("/student/seb-launch", getStudentSebLaunchConfig);
 router.get("/session/:launchToken", consumeExamLaunchToken); // <-- the missing route
 
 // ── Student (protected — normal browser tab, already logged in) ─────
+router.get("/student", protect, getStudentExams);
+router.get("/student/:examId/details", protect, getStudentExamDetails);
+router.post(
+  "/student/launch-ticket/redeem",
+  launchTicketRedeemLimiter,
+  redeemExamGuardLaunchTicket,
+);
 router.post("/student/validate-token", protect, validateExamToken);
+router.post(
+  "/student/:examId/launch-ticket",
+  protect,
+  launchTicketIssueLimiter,
+  launchTicketIssueUserLimiter,
+  createExamGuardLaunchTicket,
+);
 router.post("/student/:examId/launch-token", protect, createExamLaunchToken); // <-- also missing
 router.get("/student/:examId/start", protect, startExamSession);
+router.post(
+  "/student/:examId/questions/:questionId/run",
+  protect,
+  examCodeRunLimiter,
+  runStudentExamCode,
+);
+router.get("/student/:examId/session-status", protect, getExamSessionStatus);
 router.post("/student/:examId/submit", protect, submitExam);
 router.post("/student/:examId/log-cheating", protect, logCheating);
 router.post("/student/:examId/autosave", protect, autosaveExam);
-router.post("/student/:examId/proctor-heartbeat", protect, proctorHeartbeat);
+router.post(
+  "/student/:examId/proctor-heartbeat",
+  protect,
+  examProctorHeartbeatLimiter,
+  proctorHeartbeat,
+);
 router.post("/student/:examId/record-fault", protect, recordExamFault);
 router.get("/student/:examId/fault-status", protect, getFaultStatus);
 

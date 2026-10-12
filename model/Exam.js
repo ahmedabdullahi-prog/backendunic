@@ -91,6 +91,7 @@ const EXAM_STATUSES = [
 const examSchema = new mongoose.Schema(
   {
     title:     { type: String, required: true, trim: true },
+    instructions: { type: String, default: "", trim: true, maxlength: 10000 },
     classId:   { type: mongoose.Schema.Types.ObjectId, ref: "Class",   required: true },
     teacherId: { type: mongoose.Schema.Types.ObjectId, ref: "Teacher", required: true },
     token:     { type: String, required: true, unique: true, uppercase: true, trim: true },

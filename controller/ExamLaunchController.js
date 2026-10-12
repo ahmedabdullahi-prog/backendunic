@@ -1,77 +1,264 @@
-import crypto from "crypto";
-import { AppError } from "../utils/AppError.js";
-import { catchAsync } from "../utils/catchAsync.js";
+import crypto from "node:crypto";
+import mongoose from "mongoose";
+import AuditLog from "../model/AuditLog.js";
 import Exam from "../model/Exam.js";
 import ExamLaunchToken from "../model/ExamLaunchToken.js";
+import Submission from "../model/Submission.js";
+import User from "../model/User.js";
+import { authService } from "../services/auth.service.js";
+import {
+  assertExamCurrentlyEnterable,
+  assertStudentEnrolledInExam,
+} from "../services/examEligibility.service.js";
+import { AppError } from "../utils/AppError.js";
+import { catchAsync } from "../utils/catchAsync.js";
 import { setAuthCookies } from "../utils/cookies.js";
-import { tokenService } from "../services/token.service.js";
-import Registration from "../model/User.js";
 
-const generateLaunchToken = () => crypto.randomBytes(32).toString("hex");
+const TICKET_AUDIENCE = "examguard";
+const TICKET_ACTION = "redeem-and-start";
+const TICKET_TTL_MS = 60 * 1000;
+const TERMINAL_SUBMISSION_STATUSES = new Set([
+  "submitted",
+  "auto-graded",
+  "manual-review",
+  "graded",
+  "published",
+]);
 
-const getFrontendUrl = (req) => {
-  if (process.env.FRONTEND_URL) return process.env.FRONTEND_URL.replace(/\/+$/, "");
-  const host = req.get("host") || "";
-  if (process.env.NODE_ENV !== "production" && /^(localhost|127\.0\.0\.1)(:3000)?$/.test(host)) {
-    return "http://localhost:5173";
+const failClosedForUnsupportedSecurity = (exam) => {
+  if (exam.security?.sebRequired) {
+    throw new AppError("This exam must be opened using Safe Exam Browser.", 428);
   }
-  return process.env.NODE_ENV === "production" ? "https://www.unicores.tech" : `${req.protocol}://${host}`;
+  if (exam.security?.microphoneRequired) {
+    throw new AppError(
+      "This exam requires microphone monitoring, which ExamGuard does not support yet.",
+      428,
+    );
+  }
+  if (exam.security?.browserLock) {
+    throw new AppError(
+      "This exam requires a managed browser lock, which is not available in ExamGuard.",
+      428,
+    );
+  }
 };
 
-export const createExamLaunchToken = catchAsync(async (req, res) => {
-  const studentId = req.user._id;
-  const { examId } = req.params;
-
-  const exam = await Exam.findById(examId);
-  if (!exam) {
-    throw new AppError("Exam not found", 404);
-  }
-  if (!exam.security?.sebRequired) {
-    throw new AppError("This exam does not require Safe Exam Browser.", 400);
-  }
-
-  const token = generateLaunchToken();
-  const expiresAt = new Date(Date.now() + 2 * 60 * 1000); // 2 minutes
-
-  await ExamLaunchToken.create({
-    token,
-    examId: exam._id,
-    studentId,
-    expiresAt,
-  });
-
-  res.status(200).json({ status: "success", data: { launchToken: token } });
+const studentSafeExamSecurity = (security = {}) => ({
+  cameraRequired: Boolean(security.cameraRequired),
+  microphoneRequired: Boolean(security.microphoneRequired),
+  fullscreenRequired: Boolean(security.fullscreenRequired),
+  browserLock: Boolean(security.browserLock),
+  disableCopy: Boolean(security.disableCopy),
+  disablePaste: Boolean(security.disablePaste),
+  disableRightClick: Boolean(security.disableRightClick),
+  detectTabSwitch: Boolean(security.detectTabSwitch),
+  autoSubmit: Boolean(security.autoSubmit),
+  recordViolations: security.recordViolations !== false,
 });
 
-export const redeemExamLaunchToken = catchAsync(async (req, res) => {
-  const { token } = req.params;
-  if (!token) {
-    throw new AppError("Launch token is required", 400);
+async function loadEligibleExam(examId, user, now = new Date()) {
+  if (!mongoose.isValidObjectId(examId)) {
+    throw new AppError("Invalid exam id.", 400);
   }
 
-  const launchRecord = await ExamLaunchToken.findOne({ token }).populate("examId").populate("studentId");
+  const exam = await Exam.findById(examId)
+    .select("+sebConfigKey")
+    .populate({ path: "classId", select: "students status" });
+  if (!exam) throw new AppError("Exam not found.", 404);
+
+  failClosedForUnsupportedSecurity(exam);
+  await assertExamCurrentlyEnterable(exam, now);
+  await assertStudentEnrolledInExam(user, exam);
+
+  const submission = await Submission.findOne({
+    examId: exam._id,
+    studentId: user._id,
+  });
+  if (submission && TERMINAL_SUBMISSION_STATUSES.has(submission.status)) {
+    throw new AppError("You have already submitted this exam.", 403);
+  }
+  if (
+    submission?.status === "in-progress" &&
+    submission.sessionEndsAt &&
+    new Date(submission.sessionEndsAt) <= now
+  ) {
+    throw new AppError("This exam attempt has expired.", 410);
+  }
+
+  return { exam, submission };
+}
+
+export const createExamGuardLaunchTicket = catchAsync(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (
+    req.body &&
+    (typeof req.body !== "object" ||
+      Array.isArray(req.body) ||
+      Object.keys(req.body).length > 0)
+  ) {
+    throw new AppError("Launch ticket issue does not accept a request body.", 400);
+  }
+  const { exam, submission } = await loadEligibleExam(
+    req.params.examId,
+    req.user,
+  );
+  const ticket = crypto.randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + TICKET_TTL_MS);
+  const tokenHash = crypto.createHash("sha256").update(ticket).digest("hex");
+
+  await ExamLaunchToken.create({
+    token: tokenHash,
+    purpose: "examguard",
+    audience: TICKET_AUDIENCE,
+    action: TICKET_ACTION,
+    examId: exam._id,
+    studentId: req.user._id,
+    expiresAt,
+    usedAt: null,
+  });
+
+  await AuditLog.create({
+    userId: req.user._id,
+    action: "examguard_launch_ticket_issued",
+    details: {
+      examId: String(exam._id),
+      expiresAt,
+    },
+    performedBy: req.user._id,
+  });
+
+  res.set("Cache-Control", "no-store");
+  return res.status(201).json({
+    success: true,
+    data: {
+      ticket,
+      expiresAt,
+      exam: {
+        id: String(exam._id),
+        title: exam.title,
+        instructions: exam.instructions || "",
+        timeLimit: exam.timeLimit,
+        availableUntil: exam.availableUntil,
+        sessionEndsAt: submission?.sessionEndsAt || null,
+        security: studentSafeExamSecurity(exam.security),
+      },
+    },
+  });
+});
+
+export const redeemExamGuardLaunchTicket = catchAsync(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const input = req.body;
+  if (
+    !input ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    Object.keys(input).length !== 1 ||
+    typeof input.ticket !== "string" ||
+    !/^[A-Za-z0-9_-]{43}$/.test(input.ticket)
+  ) {
+    throw new AppError("Launch ticket is invalid or expired.", 410);
+  }
+
+  const now = new Date();
+  const tokenHash = crypto.createHash("sha256").update(input.ticket).digest("hex");
+  const launchRecord = await ExamLaunchToken.findOneAndUpdate(
+    {
+      token: tokenHash,
+      purpose: "examguard",
+      audience: TICKET_AUDIENCE,
+      action: TICKET_ACTION,
+      usedAt: null,
+      expiresAt: { $gt: now },
+    },
+    { $set: { usedAt: now } },
+    { new: true, runValidators: true },
+  );
+
   if (!launchRecord) {
-    throw new AppError("Invalid or expired launch token", 404);
-  }
-  if (launchRecord.usedAt) {
-    throw new AppError("Launch token has already been used", 403);
-  }
-  if (launchRecord.expiresAt < new Date()) {
-    throw new AppError("Launch token has expired", 403);
+    await AuditLog.create({
+      action: "examguard_launch_ticket_rejected",
+      details: { reason: "invalid-expired-or-redeemed" },
+    });
+    throw new AppError("Launch ticket is invalid or expired.", 410);
   }
 
-  const user = await Registration.findById(launchRecord.studentId._id);
-  if (!user) {
-    throw new AppError("Student not found", 404);
+  let user
+  let exam
+  let submission
+  try {
+    user = await User.findById(launchRecord.studentId);
+    if (!user || user.status !== "active" || user.role !== "student") {
+      throw new AppError("Student account is unavailable.", 403);
+    }
+
+    ({ exam, submission } = await loadEligibleExam(
+      launchRecord.examId,
+      user,
+      now,
+    ));
+  } catch (error) {
+    await AuditLog.create({
+      userId: launchRecord.studentId,
+      action: "examguard_launch_ticket_rejected",
+      details: { reason: "eligibility-check-failed", examId: String(launchRecord.examId) },
+      performedBy: launchRecord.studentId,
+    });
+    throw error;
   }
 
-  const accessToken = tokenService.generateAccessToken({ id: user._id, role: user.role });
-  const refreshToken = tokenService.generateRefreshToken({ id: user._id });
-  setAuthCookies(res, accessToken, refreshToken);
+  await AuditLog.create({
+    userId: user._id,
+    action: "examguard_launch_ticket_claimed",
+    details: {
+      examId: String(exam._id),
+      launchTicketId: String(launchRecord._id),
+    },
+    performedBy: user._id,
+  });
 
-  launchRecord.usedAt = new Date();
-  await launchRecord.save();
+  const device = {
+    deviceId: null,
+    userAgent: req.headers["user-agent"] || "ExamGuard",
+  };
+  let issuedSession
+  try {
+    issuedSession = await authService.createDesktopSession(
+      user._id,
+      device,
+      req.ip || req.socket?.remoteAddress,
+    );
+  } catch (error) {
+    await AuditLog.create({
+      userId: user._id,
+      action: "examguard_launch_session_failed",
+      details: { reason: "session-creation-failed", examId: String(exam._id) },
+      performedBy: user._id,
+    });
+    throw error;
+  }
 
-  const frontendUrl = getFrontendUrl(req);
-  return res.redirect(`${frontendUrl}/exam-portal?token=${launchRecord.examId.token}&autostart=1`);
+  res.set("Cache-Control", "no-store");
+  setAuthCookies(res, issuedSession.accessToken, issuedSession.refreshToken, req);
+  return res.status(200).json({
+    success: true,
+    data: {
+      user: {
+        id: String(issuedSession.user.id || issuedSession.user._id),
+        name: issuedSession.user.name,
+        fullName: issuedSession.user.fullName || issuedSession.user.name,
+        email: issuedSession.user.email,
+        role: "student",
+      },
+      exam: {
+        id: String(exam._id),
+        title: exam.title,
+        instructions: exam.instructions || "",
+        timeLimit: exam.timeLimit,
+        availableUntil: exam.availableUntil,
+        sessionEndsAt: submission?.sessionEndsAt || null,
+        security: studentSafeExamSecurity(exam.security),
+      },
+    },
+  });
 });

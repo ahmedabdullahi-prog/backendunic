@@ -45,6 +45,7 @@ export const createUsebLaunchToken = catchAsync(async (req, res) => {
 
   await ExamLaunchToken.create({
     token: tokenHash,
+    purpose: "useb",
     examId: exam._id,
     studentId,
     expiresAt,
@@ -73,6 +74,7 @@ export const verifyUsebLaunch = catchAsync(async (req, res) => {
   // 1. Check that token exists (support both raw token and token hash)
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
   const launchRecord = await ExamLaunchToken.findOne({
+    purpose: { $ne: "examguard" },
     $or: [{ token }, { token: tokenHash }],
   })
     .populate("examId")

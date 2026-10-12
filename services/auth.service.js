@@ -148,6 +148,34 @@ export const authService = {
     };
   },
 
+  async createDesktopSession(userId, device, ip) {
+    const user = await userRepository.findById(userId);
+    if (!user || user.status !== "active" || user.role !== "student") {
+      throw new AppError("Student account is unavailable.", 401);
+    }
+
+    const deviceEntry = this._buildDeviceEntry(device);
+    if (deviceEntry) this._recordDevice(user, deviceEntry);
+
+    const { accessToken, refreshToken } = this._issueTokens(user);
+    await this._saveRefreshTokenDoc({
+      userId: user._id,
+      rawRefreshToken: refreshToken,
+      family: crypto.randomUUID(),
+      device: deviceEntry,
+      ip,
+    });
+
+    user.lastLogin = new Date();
+    await userRepository.save(user);
+
+    return {
+      user: await this._formatUser(user),
+      accessToken,
+      refreshToken,
+    };
+  },
+
   async findOrCreateGoogleUser({ googleId, email, name, photo, emailVerified }) {
     if (!isGoogleEmailVerified(emailVerified)) {
       throw new AppError("Google account email is not verified.", 400);

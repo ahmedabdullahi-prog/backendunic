@@ -83,6 +83,7 @@ const submissionSchema = new mongoose.Schema(
     startedAt:     { type: Date, default: Date.now },
     sessionEndsAt: { type: Date, required: true },
     submittedAt:   { type: Date, default: null },
+    answerRevision: { type: Number, default: 0, min: 0 },
 
     // ── Security logs ─────────────────────────────────────────────────────────
     cheatingLogs: [
