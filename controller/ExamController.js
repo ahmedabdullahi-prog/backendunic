@@ -7,8 +7,13 @@ import Submission from "../model/Submission.js";
 import { autoGradeSubmission } from "../services/grading.service.js";
 import { syncExamStatuses, syncSingleExamStatus, recheckGradingCompletion } from "../services/Examlifecycle.service.js";
 import Class from "../model/class.js";
-import UniversityStudent from "../model/UniversityStudent.js";
 import ExamLaunchToken from "../model/ExamLaunchToken.js";
+import {
+  assertExamCurrentlyEnterable,
+  assertStudentEnrolledInExam,
+} from "../services/examEligibility.service.js";
+import { finalizeExpiredSubmission } from "../services/examDeadline.service.js";
+import { getStudentExamSessionStatus } from "../services/examSessionStatus.service.js";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
 import { assertSebIfRequired } from "../utils/sebCheck.js";
@@ -71,26 +76,6 @@ const generateUniqueExamToken = async () => {
   throw new AppError("Could not generate a unique exam token, please retry", 500);
 };
 
-const resolveStudentRecord = async (user) => {
-  if (!user) return null;
-
-  const filter = {};
-  if (user.registryId && user.registryModel === "UniversityStudent") {
-    filter.registryId = user.registryId;
-  } else if (user._id) {
-    filter.userId = user._id;
-  }
-
-  let universityStudent = await UniversityStudent.findOne(filter).select("_id").lean();
-  if (!universityStudent && user._id) {
-    universityStudent = await UniversityStudent.findOne({ userId: user._id }).select("_id").lean();
-  }
-  if (!universityStudent && user.registryId) {
-    universityStudent = await UniversityStudent.findOne({ registryId: user.registryId }).select("_id").lean();
-  }
-
-  return universityStudent;
-};
 // ─────────────────────────────────────────────────────────────────────────────
 // Teacher Endpoints
 // ─────────────────────────────────────────────────────────────────────────────
@@ -98,7 +83,7 @@ const resolveStudentRecord = async (user) => {
 export const createExam = catchAsync(async (req, res) => {
   const teacherId = req.user._id;
   const {
-    title, classId, questions,
+    title, instructions, classId, questions,
     availableFrom, availableUntil, timeLimit,
     security,
   } = req.body;
@@ -174,6 +159,7 @@ export const createExam = catchAsync(async (req, res) => {
   // straight to "active"/"graded"/etc.
   const exam = await Exam.create({
     title,
+    instructions: typeof instructions === "string" ? instructions.trim() : "",
     classId,
     teacherId,
     token: token.trim().toUpperCase(),
@@ -403,6 +389,7 @@ export const createExamLaunchToken = catchAsync(async (req, res) => {
   const token = crypto.randomBytes(24).toString("hex");
   await ExamLaunchToken.create({
     token,
+    purpose: "seb",
     examId,
     studentId,
     expiresAt: new Date(Date.now() + 2 * 60 * 1000),
@@ -772,6 +759,7 @@ export const validateExamToken = catchAsync(async (req, res) => {
   // real deployment's env config, it silently turns off Safe Exam Browser
   // enforcement for every student with no signal that it happened.
   assertSebIfRequired(exam, req);
+  await assertStudentEnrolledInExam(req.user, exam);
 
   await syncSingleExamStatus(exam);
 
@@ -792,12 +780,11 @@ export const validateExamToken = catchAsync(async (req, res) => {
     throw new AppError("This exam is no longer available", 403);
   }
 
-  // Class-enrollment check removed — a valid token is now sufficient on its
-  // own to enter this exam, regardless of which class the student belongs to.
-  // (See note at the end of this file on what this trades away.)
-
   const existingSubmission = await Submission.findOne({ examId: exam._id, studentId });
-  if (existingSubmission && ["submitted", "auto-graded", "manual-review", "graded"].includes(existingSubmission.status)) {
+  if (
+    existingSubmission &&
+    ["submitted", "auto-graded", "manual-review", "graded", "published"].includes(existingSubmission.status)
+  ) {
     throw new AppError("You have already submitted this exam", 403);
   }
 
@@ -832,6 +819,7 @@ export const startExamSession = catchAsync(async (req, res) => {
   // student can't verify the token in SEB, then hand the flow off to a
   // plain Chrome tab to actually start the session. No bypass flag.
   assertSebIfRequired(exam, req);
+  await assertStudentEnrolledInExam(req.user, exam);
 
   await syncSingleExamStatus(exam);
 
@@ -847,23 +835,21 @@ export const startExamSession = catchAsync(async (req, res) => {
     throw new AppError("This exam is not currently open", 403);
   }
 
-  // Class-enrollment check removed here too, to match validateExamToken above.
-
   let submission = await Submission.findOne({ examId, studentId });
+  if (submission?.status === "in-progress" && submission.sessionEndsAt <= new Date()) {
+    await finalizeExpiredSubmission({ exam, submissionId: submission._id, examId, studentId });
+    throw new AppError("This exam attempt has expired.", 410);
+  }
 
-  const isStaleSubmitted = submission && submission.status === "submitted" &&
-    (!submission.submittedAt || (submission.answers?.length || 0) === 0) &&
-    (submission.sessionEndsAt ? new Date(submission.sessionEndsAt).getTime() > Date.now() : true);
-
-  if (submission && ["auto-graded", "manual-review", "graded"].includes(submission.status)) {
+  if (submission && ["auto-graded", "manual-review", "graded", "published"].includes(submission.status)) {
     throw new AppError("You have already submitted this exam", 403);
   }
 
-  if (submission && submission.status === "submitted" && !isStaleSubmitted) {
+  if (submission && submission.status === "submitted") {
     throw new AppError("You have already submitted this exam", 403);
   }
 
-  if (!submission || isStaleSubmitted) {
+  if (!submission) {
     // TIMER INTEGRITY: the per-student deadline is computed ONCE, server-side,
     // at first start:
     //
@@ -873,22 +859,13 @@ export const startExamSession = catchAsync(async (req, res) => {
     const timeLimitEnd = new Date(startedAt.getTime() + exam.timeLimit * 60 * 1000);
     const sessionEndsAt = new Date(Math.min(timeLimitEnd.getTime(), new Date(exam.availableUntil).getTime()));
 
-    if (isStaleSubmitted && submission) {
-      submission.status = "in-progress";
-      submission.startedAt = startedAt;
-      submission.sessionEndsAt = sessionEndsAt;
-      submission.answers = [];
-      submission.submittedAt = undefined;
-      await submission.save();
-    } else {
-      submission = await Submission.create({
-        examId,
-        studentId,
-        status: "in-progress",
-        startedAt,
-        sessionEndsAt,
-      });
-    }
+    submission = await Submission.create({
+      examId,
+      studentId,
+      status: "in-progress",
+      startedAt,
+      sessionEndsAt,
+    });
   }
 
   const shuffle = arr => {
@@ -914,6 +891,8 @@ export const startExamSession = catchAsync(async (req, res) => {
     designResources: q.designResources,
     designColors: q.designColors,
     designTemplates: q.designTemplates,
+    sqlSchema: q.sqlSchema,
+    hints: q.hints,
     // NOTE: `answer` is intentionally never included here — do not add it.
   }));
 
@@ -927,6 +906,7 @@ export const startExamSession = catchAsync(async (req, res) => {
       exam: {
         _id: exam._id,
         title: exam.title,
+        instructions: exam.instructions || "",
         timeLimit: exam.timeLimit,
         endTime: submission.sessionEndsAt,
         security: exam.security,
@@ -934,16 +914,40 @@ export const startExamSession = catchAsync(async (req, res) => {
       },
       submissionId: submission._id,
       answers: submission.answers,
+      answerRevision: submission.answerRevision || 0,
+      serverTime: new Date().toISOString(),
       studentName: studentUser?.name || "",
       studentId: studentUser?.universityId || "",
     },
   });
 });
 
+export const getExamSessionStatus = catchAsync(async (req, res) => {
+  const data = await getStudentExamSessionStatus({
+    examId: req.params.examId,
+    user: req.user,
+    request: req,
+  });
+  res.status(200).json({ status: "success", data });
+});
+
 export const submitExam = catchAsync(async (req, res) => {
   const { examId } = req.params;
   const studentId = req.user._id;
   const { answers } = req.body;
+  const clientRevision = req.body?.clientRevision;
+  if (!Array.isArray(answers)) {
+    throw new AppError("Answers must be an array.", 400);
+  }
+  if (
+    clientRevision !== undefined &&
+    (!Number.isSafeInteger(clientRevision) || clientRevision < 1)
+  ) {
+    throw new AppError("Answer revision is invalid.", 400);
+  }
+  if (answers.some((answer) => !answer || typeof answer !== "object" || Array.isArray(answer))) {
+    throw new AppError("Every answer must be an object.", 400);
+  }
 
   const exam = await Exam.findById(examId).select("+sebConfigKey");
   if (!exam) throw new AppError("Exam not found", 404);
@@ -957,45 +961,71 @@ export const submitExam = catchAsync(async (req, res) => {
     throw new AppError("No active exam session found for this exam", 404);
   }
 
-  const now = Date.now();
-  const allowStaleSubmit = submission.status === "submitted" &&
-    (!submission.submittedAt || (submission.answers?.length || 0) === 0) &&
-    (submission.sessionEndsAt ? new Date(submission.sessionEndsAt).getTime() > now : true);
-
-  if (["auto-graded", "manual-review", "graded", "published"].includes(submission.status)) {
+  if (submission.status !== "in-progress") {
     throw new AppError("This exam has already been submitted", 403);
   }
 
-  if (submission.status === "submitted" && !allowStaleSubmit) {
-    throw new AppError("This exam has already been submitted", 403);
-  }
-
-  if (submission.status === "submitted" && allowStaleSubmit) {
-    submission.status = "in-progress";
-    await submission.save();
+  if (new Date(submission.sessionEndsAt) <= new Date()) {
+    await finalizeExpiredSubmission({ exam, submissionId: submission._id, examId, studentId });
+    throw new AppError("The exam deadline has passed. Saved answers were finalized.", 410);
   }
 
   const { processedAnswers, totalAutoScore, totalMaxMarks, status, needsReview } =
-    autoGradeSubmission(exam, answers || []);
-
-  submission.answers = processedAnswers;
-  submission.totalAutoScore = totalAutoScore;
-  submission.totalScore = totalAutoScore;
-  submission.totalMaxMarks = totalMaxMarks;
-  submission.status = status;
-  submission.needsReview = needsReview;
-  submission.submittedAt = new Date();
+    autoGradeSubmission(exam, answers);
+  const update = {
+    answers: processedAnswers,
+    totalAutoScore,
+    totalScore: totalAutoScore,
+    totalMaxMarks,
+    status,
+    needsReview,
+    submittedAt: new Date(),
+  };
+  if (clientRevision !== undefined) update.answerRevision = clientRevision;
 
   if (exam.security?.recordViolations !== false && submission.cheatingLogs?.length >= 3) {
-    submission.flags = [...new Set([...(submission.flags || []), "violations"])];
+    update.flags = [...new Set([...(submission.flags || []), "violations"])];
   }
 
-  await submission.save();
+  const finalizeFilter = {
+      _id: submission._id,
+      examId,
+      studentId,
+      status: "in-progress",
+      $expr: { $gt: ["$sessionEndsAt", "$$NOW"] },
+  };
+  if (clientRevision !== undefined) {
+    finalizeFilter.$or = [
+      { answerRevision: { $lte: clientRevision } },
+      { answerRevision: { $exists: false } },
+    ];
+  }
+  const finalized = await Submission.findOneAndUpdate(
+    finalizeFilter,
+    { $set: update },
+    { new: true, runValidators: true },
+  );
+
+  if (!finalized) {
+    const latest = await Submission.findOne({ _id: submission._id, examId, studentId });
+    if (latest?.status === "in-progress") {
+      if (
+        clientRevision !== undefined &&
+        latest.sessionEndsAt > new Date() &&
+        latest.answerRevision > clientRevision
+      ) {
+        throw new AppError("A newer answer update has already been saved.", 409);
+      }
+      await finalizeExpiredSubmission({ exam, submissionId: submission._id, examId, studentId });
+      throw new AppError("The exam deadline has passed. Saved answers were finalized.", 410);
+    }
+    throw new AppError("This exam has already been submitted", 403);
+  }
 
   res.status(200).json({
     status: "success",
     message: "Exam submitted successfully",
-    data: { submission },
+    data: { submission: finalized },
   });
 });
 
@@ -1049,19 +1079,40 @@ export const logCheating = catchAsync(async (req, res) => {
   assertSebIfRequired(exam, req);
 
   if (exam?.security?.recordViolations === false) {
-    return res.status(200).json({ status: "success", recorded: false });
+    return res.status(200).json({
+      status: "success",
+      recorded: false,
+      data: { recorded: false },
+    });
   }
 
   submission.cheatingLogs.push({ action: normalizedAction, timestamp: Date.now() });
   await submission.save();
 
-  res.status(200).json({ status: "success", recorded: true });
+  res.status(200).json({
+    status: "success",
+    recorded: true,
+    data: { recorded: true },
+  });
 });
 
 export const autosaveExam = catchAsync(async (req, res) => {
   const { examId } = req.params;
   const studentId = req.user._id;
   const { answers } = req.body;
+  const clientRevision = req.body?.clientRevision;
+  if (!Array.isArray(answers)) {
+    throw new AppError("Answers must be an array.", 400);
+  }
+  if (
+    clientRevision !== undefined &&
+    (!Number.isSafeInteger(clientRevision) || clientRevision < 1)
+  ) {
+    throw new AppError("Answer revision is invalid.", 400);
+  }
+  if (answers.some((answer) => !answer || typeof answer !== "object" || Array.isArray(answer))) {
+    throw new AppError("Every answer must be an object.", 400);
+  }
 
   const exam = await Exam.findById(examId).select("+sebConfigKey");
   if (!exam) {
@@ -1078,20 +1129,62 @@ export const autosaveExam = catchAsync(async (req, res) => {
     throw new AppError("No active exam session found for this exam", 404);
   }
 
-  if (["auto-graded", "manual-review", "graded", "submitted"].includes(submission.status)) {
+  if (submission.status !== "in-progress") {
     throw new AppError("This exam has already been submitted", 403);
   }
 
-  submission.answers = (answers || []).map(ans => ({
+  if (new Date(submission.sessionEndsAt) <= new Date()) {
+    await finalizeExpiredSubmission({ exam, submissionId: submission._id, examId, studentId });
+    throw new AppError("The exam deadline has passed. Saved answers were finalized.", 410);
+  }
+
+  const normalizedAnswers = answers.map(ans => ({
     questionId: ans.questionId,
     type: ans.type,
     answer: ans.answer,
     codeOutput: ans.codeOutput,
   }));
+  const autosaveFilter = {
+      _id: submission._id,
+      examId,
+      studentId,
+      status: "in-progress",
+      $expr: { $gt: ["$sessionEndsAt", "$$NOW"] },
+  };
+  const update = { answers: normalizedAnswers };
+  if (clientRevision !== undefined) {
+    autosaveFilter.$or = [
+      { answerRevision: { $lt: clientRevision } },
+      { answerRevision: { $exists: false } },
+    ];
+    update.answerRevision = clientRevision;
+  }
+  const saved = await Submission.findOneAndUpdate(
+    autosaveFilter,
+    { $set: update },
+    { new: true, runValidators: true },
+  );
+  if (!saved) {
+    const latest = await Submission.findOne({ _id: submission._id, examId, studentId });
+    if (latest?.status === "in-progress") {
+      if (
+        clientRevision !== undefined &&
+        latest.sessionEndsAt > new Date() &&
+        latest.answerRevision >= clientRevision
+      ) {
+        throw new AppError("A newer answer update has already been saved.", 409);
+      }
+      await finalizeExpiredSubmission({ exam, submissionId: submission._id, examId, studentId });
+      throw new AppError("The exam deadline has passed. Saved answers were finalized.", 410);
+    }
+    throw new AppError("This exam has already been submitted", 403);
+  }
 
-  await submission.save();
-
-  res.status(200).json({ status: "success", message: "Autosaved successfully" });
+  res.status(200).json({
+    status: "success",
+    message: "Autosaved successfully",
+    data: { answerRevision: saved.answerRevision || clientRevision || 0 },
+  });
 });
 // ─── Practical camera heartbeat (not ML face AI) ─────────────────────────────
 // Student sends cameraOk + optional JPEG data-URL snapshot periodically.
@@ -1099,19 +1192,45 @@ export const autosaveExam = catchAsync(async (req, res) => {
 export const proctorHeartbeat = catchAsync(async (req, res) => {
   const { examId } = req.params;
   const studentId = req.user._id;
-  const { cameraOk = false, snapshot, note } = req.body || {};
+  const input = req.body || {};
+  if (
+    !input ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    Object.keys(input).some((key) => !["cameraOk", "snapshot", "note"].includes(key)) ||
+    typeof input.cameraOk !== "boolean" ||
+    (input.snapshot !== undefined &&
+      (typeof input.snapshot !== "string" ||
+        input.snapshot.length > 380_000 ||
+        !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/i.test(input.snapshot))) ||
+    (input.note !== undefined &&
+      !["camera_lost", "camera_denied", "camera_unavailable"].includes(input.note))
+  ) {
+    throw new AppError("Camera status update is invalid.", 400);
+  }
+  const { cameraOk, snapshot, note } = input;
 
-  const exam = await Exam.findById(examId).select("+sebConfigKey");
+  const exam = await Exam.findById(examId)
+    .select("+sebConfigKey")
+    .populate({ path: "classId", select: "students status" });
   if (!exam) throw new AppError("Exam not found", 404);
   assertSebIfRequired(exam, req);
+  if (!exam.security?.cameraRequired) {
+    throw new AppError("Camera monitoring is not required for this exam.", 403);
+  }
+  await assertExamCurrentlyEnterable(exam);
+  await assertStudentEnrolledInExam(req.user, exam);
 
   const submission = await Submission.findOne({ examId, studentId, status: "in-progress" });
   if (!submission) throw new AppError("No active exam session", 404);
+  if (!submission.sessionEndsAt || new Date(submission.sessionEndsAt) <= new Date()) {
+    throw new AppError("The exam deadline has passed.", 410);
+  }
 
   submission.proctoring = submission.proctoring || {};
-  submission.proctoring.cameraOk = Boolean(cameraOk);
+  submission.proctoring.cameraOk = cameraOk;
   submission.proctoring.lastHeartbeat = new Date();
-  if (typeof snapshot === "string" && snapshot.startsWith("data:image") && snapshot.length < 400_000) {
+  if (typeof snapshot === "string") {
     submission.proctoring.lastSnapshot = snapshot;
     submission.proctoring.snapshotAt = new Date();
   }
@@ -1123,7 +1242,11 @@ export const proctorHeartbeat = catchAsync(async (req, res) => {
   }
   await submission.save();
 
-  res.status(200).json({ status: "success", recorded: true });
+  res.status(200).json({
+    status: "success",
+    recorded: true,
+    data: { recorded: true },
+  });
 });
 
 export const getExamLiveMonitor = catchAsync(async (req, res) => {

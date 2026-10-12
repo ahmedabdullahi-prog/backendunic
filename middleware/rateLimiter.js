@@ -1,4 +1,4 @@
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 
 export const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
@@ -39,6 +39,67 @@ export const verificationLimiter = rateLimit({
   message: {
     success: false,
     message: "Too many verification attempts. Please try again later.",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+export const launchTicketIssueLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 5,
+  message: {
+    success: false,
+    message: "Too many launch tickets requested. Please try again later.",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+export const launchTicketIssueUserLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 5,
+  keyGenerator: (req) =>
+    req.user?._id?.toString() || req.user?.id?.toString() || ipKeyGenerator(req.ip),
+  message: {
+    success: false,
+    message: "Too many launch tickets requested. Please try again later.",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+export const launchTicketRedeemLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: {
+    success: false,
+    message: "Too many launch attempts. Please try again later.",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+export const examCodeRunLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  keyGenerator: (req) =>
+    `${req.user?._id?.toString() || req.user?.id?.toString() || "anonymous"}:${ipKeyGenerator(req.ip)}`,
+  message: {
+    success: false,
+    message: "Too many code runs. Please wait a moment before trying again.",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+export const examProctorHeartbeatLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  keyGenerator: (req) =>
+    `${req.user?._id?.toString() || req.user?.id?.toString() || "anonymous"}:${ipKeyGenerator(req.ip)}`,
+  message: {
+    success: false,
+    message: "Too many proctoring updates. Please wait before trying again.",
   },
   standardHeaders: true,
   legacyHeaders: false,

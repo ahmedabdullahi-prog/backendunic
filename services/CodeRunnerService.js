@@ -18,6 +18,7 @@ export const SANDBOX_IMAGE = "exam-sandbox:latest";
 export const TIMEOUT_MS = Number(process.env.CODE_RUNNER_TIMEOUT_MS || 10_000);
 export const MAX_OUTPUT_CHARS = Number(process.env.CODE_RUNNER_MAX_OUTPUT_CHARS || 20_000);
 export const MAX_CODE_CHARS = Number(process.env.CODE_RUNNER_MAX_CODE_CHARS || 50_000);
+export const MAX_STDIN_CHARS = 20_000;
 
 // Each entry: the file the student's code is written to, and the shell
 // command used to build/run it. Kept as plain shell strings (not arrays)
@@ -75,6 +76,9 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
     if (!config) throw new Error(validation.message);
     return { ok: false, output: validation.message, exitCode: -1, executionTime: 0 };
   }
+  if (typeof stdin !== "string" || stdin.length > MAX_STDIN_CHARS) {
+    return { ok: false, output: "Input exceeds the maximum allowed length.", exitCode: -1, executionTime: 0 };
+  }
 
   const docker = options.docker || new Docker({ socketPath: process.env.DOCKER_SOCKET_PATH || "/var/run/docker.sock" });
   const image = options.image || resolvedImage;
@@ -96,22 +100,27 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
     stdinSetup +
     `(${runWithStdin}) 2>&1`;
 
-  console.log("[CodeRunner DEBUG] lang:", language, "| image:", image);
-
   const container = await docker.createContainer({
     Image: image,
     Cmd: ["bash", "-c", script],
     Tty: false, // keep stdout/stderr multiplexed so we can demux both streams below
-    // ✅ FIX: Run as root to avoid "permission denied" errors.
-    // The Dockerfile sets USER student by default, but the student user
-    // may not have write access to /tmp/run. DockerService.createSession()
-    // already uses User: "root" — this must match.
-    User: "root",
+    User: "1000:1000",
     HostConfig: {
       Memory: 256 * 1024 * 1024,
+      MemorySwap: 256 * 1024 * 1024,
       NanoCpus: 1_000_000_000,
       NetworkMode: "none",
       PidsLimit: 64,
+      ReadonlyRootfs: true,
+      CapDrop: ["ALL"],
+      SecurityOpt: ["no-new-privileges:true"],
+      Tmpfs: {
+        "/tmp": "rw,nosuid,nodev,exec,size=64m,uid=1000,gid=1000",
+      },
+      LogConfig: {
+        Type: "json-file",
+        Config: { "max-size": "256k", "max-file": "1" },
+      },
       AutoRemove: false,
     },
     WorkingDir: runDir,
@@ -137,13 +146,12 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
     try {
       const waitResult = await Promise.race([waitPromise, timeoutPromise]);
       exitCode = waitResult.StatusCode || 0;
-    } catch {
-      if (timedOut) {
-        try {
-          await container.kill();
-        } catch {
-          /* already stopped */
-        }
+    } catch (error) {
+      if (!timedOut) throw error;
+      try {
+        await container.kill();
+      } catch {
+        /* The process may already have exited. */
       }
     } finally {
       clearTimeout(timer);
