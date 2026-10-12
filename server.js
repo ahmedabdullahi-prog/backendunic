@@ -21,6 +21,7 @@ import { startReservationCron, stopReservationCron } from "./services/reminderCr
 import { getOnlineUsersCount, userConnected, userDisconnected } from './services/OnlineUser.js';
 import { ensureSandboxImage } from './services/DockerService.js';
 import { registerMeetingSignaling } from './socket/meetingSignaling.js';
+import { registerChatSocketHandlers } from './socket/chatRooms.js';
 import seatRoutes from './routes/seatsRoutes.js';
 import adminRoutes from './routes/admin.js';
 import dns from "dns";
@@ -154,6 +155,7 @@ io.on("connection", (socket) => {
         const decoded = jwt.verify(token, JWT_SECRET);
         if (decoded?.id) {
           userId = decoded.id.toString();
+          socket.data.userId = userId;
           socket.join(`user:${userId}`);
           socket.join("community:feed");
           userConnected(userId, socket.id);
@@ -165,20 +167,14 @@ io.on("connection", (socket) => {
     // Invalid / expired token — socket stays anonymous
   }
 
-  socket.on("chat:join", (conversationId) => {
-    if (conversationId) socket.join(`chat:${conversationId}`);
-  });
+  registerChatSocketHandlers(socket);
 
   registerMeetingSignaling(io, socket);
 
   socket.on("identify", (payload) => {
     const id = payload?.userId?.toString();
-    if (!id) return;
-    if (userId && userId !== id) {
-      socket.leave(`user:${userId}`);
-      userDisconnected(userId, socket.id);
-    }
-    userId = id;
+    // Identity comes only from the signed access-token cookie at handshake.
+    if (!userId || id !== userId) return;
     socket.join(`user:${userId}`);
     socket.join("community:feed");
     userConnected(userId, socket.id);

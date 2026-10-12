@@ -94,13 +94,13 @@ apiRoutes.use("/exams/teacher", examRoutes); // compatibility alias for legacy f
 // ─────────────────────────────
 
 apiRoutes.use("/posts", PostRoutes);
+apiRoutes.use("/communityusers/settings", communcitysettingroutes);
 apiRoutes.use("/communityusers", CommunityRoutes);
 apiRoutes.use("/bookmarks", communityBookmarks);
 apiRoutes.use("/roadmaps", roadmapRoutes);
 apiRoutes.use("/groups", groupRoutes);
 apiRoutes.use("/meetings", meetingRoutes);
 apiRoutes.use("/chat", chatRoutes);
-apiRoutes.use("/communityusers/settings", communcitysettingroutes);
 
 
 // ─────────────────────────────

@@ -8,6 +8,37 @@ import Meeting from "../model/Meeting.js";
 
 const liveRooms = new Map();
 
+const RELAY_EVENTS = new Set([
+  "meeting:whiteboard-clear",
+  "meeting:whiteboard-draw",
+  "meeting:whiteboard-laser",
+  "meeting:whiteboard-laser-end",
+  "meeting:whiteboard-shape",
+  "meeting:whiteboard-sticky",
+  "meeting:whiteboard-sticky-remove",
+  "meeting:whiteboard-text",
+  "meeting:notes-updated",
+  "meeting:file-shared",
+  "meeting:force-tab",
+  "meeting:screen-share-requested",
+  "meeting:screen-share-approved",
+  "meeting:screen-share-denied",
+  "meeting:screen-share-request-cancelled",
+  "meeting:screen-share-ended",
+  "meeting:screen-share-force-stop",
+]);
+const HOST_RELAY_EVENTS = new Set([
+  "meeting:whiteboard-clear",
+  "meeting:notes-updated",
+  "meeting:file-shared",
+  "meeting:force-tab",
+  "meeting:screen-share-approved",
+  "meeting:screen-share-denied",
+  "meeting:screen-share-force-stop",
+]);
+
+const idString = (id) => String(id?._id ?? id);
+
 const getRoom = (code) => {
   const key = code.toUpperCase();
   if (!liveRooms.has(key)) {
@@ -36,118 +67,99 @@ export const registerMeetingSignaling = (io, socket) => {
   let currentRoom = null;
   let currentUserId = null;
 
-  socket.on("meetings:join-lobby", () => {
-    socket.join("meetings:lobby");
-  });
-
-  socket.on("meeting:create-room", ({ meetingCode, userId, name, photo, role, universityId }) => {
-    if (!meetingCode || !userId) return;
-    const code = meetingCode.toUpperCase();
-    currentRoom = code;
-    currentUserId = userId;
-
-    socket.join(`meeting:${code}`);
-    const room = getRoom(code);
-
-    room.participants.set(socket.id, {
-      socketId: socket.id,
-      userId,
-      name: name || "User",
-      photo: photo ?? null,
-      role: role || "participant",
-      isMuted: true,
-      hasCameraOn: false,
-      handRaised: false,
-      isScreenSharing: false,
-      universityId: universityId ?? null,
-      joinedAt: Date.now(),
-    });
-
-    socket.to(`meeting:${code}`).emit("meeting:user-joined", {
-      socketId:    socket.id,
-      userId,
-      name:        name || "User",
-      photo:       photo ?? null,
-      role:        role || "participant",
-      universityId: universityId ?? null,
-      meetingCode: code,
-      participants: serializeParticipants(room),
-    });
-
-    io.to(`meeting:${code}`).emit("meeting:participants-updated", {
-      meetingCode: code,
-      participants: serializeParticipants(room),
-    });
-  });
-
-  socket.on("meeting:join-room", async ({ meetingCode, userId, name, photo, role, universityId }) => {
-    if (!meetingCode || !userId) return;
-    const code = meetingCode.toUpperCase();
-
+  const joinMeetingRoom = async ({ meetingCode } = {}) => {
+    const userId = socket.data?.userId;
+    if (!userId || !meetingCode) {
+      socket.emit("meeting:join-error", { message: "Authentication required" });
+      return;
+    }
+    const code = String(meetingCode).toUpperCase();
+    let meeting;
     try {
-      const meeting = await Meeting.findOne({ meetingCode: code }).lean();
-      if (meeting && meeting.bannedUsers?.some((id) => String(id) === String(userId))) {
-        socket.emit("meeting:kicked");
-        return;
-      }
+      meeting = await Meeting.findOne({ meetingCode: code }).lean();
     } catch (err) {
-      console.error("Error checking meeting ban status:", err);
+      console.error("Error checking meeting authorization:", err);
+      socket.emit("meeting:join-error", { message: "Unable to join meeting" });
+      return;
     }
 
+    if (!meeting) {
+      socket.emit("meeting:join-error", { message: "Meeting not found" });
+      return;
+    }
+    const participant = (meeting.participants ?? []).find(
+      (p) => idString(p.user) === String(userId)
+    );
+    const isHost = idString(meeting.hostId) === String(userId) || participant?.role === "host";
+    if (!participant || meeting.bannedUsers?.some((id) => idString(id) === String(userId))) {
+      socket.emit("meeting:join-error", { message: "Not authorized to join meeting" });
+      return;
+    }
+    if (meeting.isLocked && !isHost) {
+      socket.emit("meeting:join-error", { message: "Meeting is locked" });
+      return;
+    }
+
+    if (currentRoom && currentRoom !== code) await leaveRoom();
     currentRoom = code;
-    currentUserId = userId;
+    currentUserId = String(userId);
     socket.join(`meeting:${code}`);
     const room = getRoom(code);
-
     const existingPeers = [...room.participants.keys()].filter((id) => id !== socket.id);
-
     room.participants.set(socket.id, {
       socketId: socket.id,
-      userId,
-      name: name || "User",
-      photo: photo ?? null,
-      role: role || "participant",
+      userId: String(userId),
+      name: "User",
+      photo: null,
+      role: isHost ? "host" : (participant.role || "participant"),
+      authRole: isHost ? "host" : (participant.role || "participant"),
       isMuted: true,
       hasCameraOn: false,
       handRaised: false,
       isScreenSharing: false,
-      universityId: universityId ?? null,
+      universityId: null,
       joinedAt: Date.now(),
     });
 
     socket.emit("meeting:existing-peers", { peers: existingPeers });
     socket.to(`meeting:${code}`).emit("meeting:user-joined", {
       socketId: socket.id,
-      userId,
-      name: name || "User",
-      photo: photo ?? null,
-      role: role || "participant",
-      universityId: universityId ?? null,
+      userId: String(userId),
+      role: isHost ? "host" : (participant.role || "participant"),
+      meetingCode: code,
     });
-
     socket.emit("meeting:room-state", {
       meetingCode: code,
       participants: serializeParticipants(room),
     });
-
     io.to(`meeting:${code}`).emit("meeting:participants-updated", {
       meetingCode: code,
       participants: serializeParticipants(room),
     });
+  };
+
+  socket.on("meetings:join-lobby", () => {
+    socket.join("meetings:lobby");
   });
 
+  socket.on("meeting:create-room", joinMeetingRoom);
+  socket.on("meeting:join-room", joinMeetingRoom);
+
   socket.on("meeting:offer", ({ to, offer }) => {
-    if (!to || !offer) return;
+    const room = currentRoom && liveRooms.get(currentRoom);
+    if (!room?.participants.has(socket.id) || !to || !offer || !room.participants.has(to)) return;
     io.to(to).emit("meeting:offer", { from: socket.id, offer });
   });
 
   socket.on("meeting:answer", ({ to, answer }) => {
-    if (!to || !answer) return;
+    const room = currentRoom && liveRooms.get(currentRoom);
+    if (!room?.participants.has(socket.id) || !to || !answer || !room.participants.has(to)) return;
     io.to(to).emit("meeting:answer", { from: socket.id, answer });
   });
 
   socket.on("meeting:ice-candidate", ({ to, candidate }) => {
-    if (!to || !candidate) return;
+    const room = currentRoom && liveRooms.get(currentRoom);
+    if (!room?.participants.has(socket.id) || !to || !candidate || !room.participants.has(to)) return;
     io.to(to).emit("meeting:ice-candidate", { from: socket.id, candidate });
   });
 
@@ -167,7 +179,9 @@ export const registerMeetingSignaling = (io, socket) => {
 
     // Broadcast presenter change separately so clients can react
     if (presenterId !== undefined) {
-      io.to(`meeting:${currentRoom}`).emit("meeting:presenter-changed", { presenterId });
+      io.to(`meeting:${currentRoom}`).emit("meeting:presenter-changed", {
+        presenterId: isScreenSharing ? socket.id : null,
+      });
     }
 
     io.to(`meeting:${currentRoom}`).emit("meeting:participants-updated", {
@@ -176,11 +190,11 @@ export const registerMeetingSignaling = (io, socket) => {
     });
   });
 
-  socket.on("meeting:host-action", ({ action, targetSocketId, targetUserId }) => {
+  socket.on("meeting:host-action", ({ action, targetSocketId }) => {
     if (!currentRoom) return;
     const room = getRoom(currentRoom);
     const actor = room.participants.get(socket.id);
-    if (!actor || (actor.role !== "host" && actor.role !== "moderator")) return;
+    if (!actor || (actor.authRole !== "host" && actor.authRole !== "moderator")) return;
 
     if (action === "mute-all") {
       room.participants.forEach((p, sid) => {
@@ -196,6 +210,7 @@ export const registerMeetingSignaling = (io, socket) => {
         io.to(targetSocketId).emit("meeting:force-mute");
       }
     } else if (action === "camera-off" && targetSocketId) {
+      if (!room.participants.has(targetSocketId)) return;
       io.to(targetSocketId).emit("meeting:force-camera-off");
     } else if (action === "make-presenter" && targetSocketId) {
       const target = room.participants.get(targetSocketId);
@@ -203,6 +218,8 @@ export const registerMeetingSignaling = (io, socket) => {
         target.role = "presenter";
       }
     } else if (action === "remove-user" && targetSocketId) {
+      const target = room.participants.get(targetSocketId);
+      if (!target || target.authRole === "host") return;
       io.to(targetSocketId).emit("meeting:kicked");
       const targetSocket = io.sockets.sockets.get(targetSocketId);
       if (targetSocket) {
@@ -210,14 +227,14 @@ export const registerMeetingSignaling = (io, socket) => {
         room.participants.delete(targetSocketId);
       }
 
-      if (targetUserId) {
+      if (target.userId) {
         Meeting.findOne({ meetingCode: currentRoom })
           .then((meeting) => {
             if (!meeting) return;
-            const userIdStr = String(targetUserId);
+            const userIdStr = String(target.userId);
             const alreadyBanned = meeting.bannedUsers?.some((id) => String(id) === userIdStr);
             if (!alreadyBanned) {
-              meeting.bannedUsers.push(targetUserId);
+              meeting.bannedUsers.push(target.userId);
             }
             meeting.participants = (meeting.participants ?? []).filter(
               (p) => String(p.user) !== userIdStr
@@ -292,8 +309,12 @@ export const registerMeetingSignaling = (io, socket) => {
   };
 
   // Generic relay for whiteboard, notes, etc.
-  socket.on("meeting:relay-event", ({ event, payload }) => {
+  socket.on("meeting:relay-event", ({ event, payload } = {}) => {
     if (!currentRoom) return;
+    const room = liveRooms.get(currentRoom);
+    const actor = room?.participants.get(socket.id);
+    if (!actor || !RELAY_EVENTS.has(event)) return;
+    if (HOST_RELAY_EVENTS.has(event) && actor.authRole !== "host" && actor.authRole !== "moderator") return;
     socket.to(`meeting:${currentRoom}`).emit(event, payload);
   });
 
@@ -304,7 +325,7 @@ export const registerMeetingSignaling = (io, socket) => {
     const room  = getRoom(currentRoom);
     const actor = room.participants.get(socket.id);
     // Only host or moderator may broadcast timer actions
-    if (!actor || (actor.role !== "host" && actor.role !== "moderator")) return;
+    if (!actor || (actor.authRole !== "host" && actor.authRole !== "moderator")) return;
     socket.to(`meeting:${currentRoom}`).emit("meeting:focus-timer", { action, phase, secs });
   });
 

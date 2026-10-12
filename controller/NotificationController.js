@@ -120,6 +120,7 @@ export const getUnreadCount = async (req, res) => {
     const count = await countForUser(req.user._id);
     res.json({ count });
   } catch (err) {
+    console.error("getUnreadCount:", err);
     res.status(500).json({ message: "Failed to fetch unread count" });
   }
 };

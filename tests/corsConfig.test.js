@@ -79,4 +79,10 @@ describe("resolveAllowedOrigins", () => {
     options.origin("https://www.unicores.tech", originCallback);
     expect(originCallback).toHaveBeenLastCalledWith(null, true);
   });
+
+  it("allows the chat idempotency header used for safe message retries", () => {
+    const options = createCorsOptions({ NODE_ENV: "production" });
+
+    expect(options.allowedHeaders).toContain("Idempotency-Key");
+  });
 });
