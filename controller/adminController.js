@@ -6,6 +6,7 @@ import * as registryService from "../services/registry.service.js";
 // ─── Dashboard / Analytics ───────────────────────────────────────────────────
 export const getDashboard = catchAsync(async (req, res) => {
   const dashboard = await adminService.getDashboard();
+  res.set("Cache-Control", "private, no-cache");
   sendSuccess(res, dashboard);
 });
 

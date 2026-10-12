@@ -8,9 +8,27 @@ import { notifyNewChatMessage } from "../services/notificationService.js";
 const USER_POPULATE = "name photo role department universityId studentId isUniversityVerified universityVerified";
 
 const privateKeyFor = (a, b) => [String(a), String(b)].sort().join(":");
+const isObjectId = (value) => typeof value === "string" && /^[a-f\d]{24}$/iu.test(value);
+const isValidIdempotencyKey = (value) =>
+  typeof value === "string" && value.length > 0 && value.length <= 128 && /^[\w.:-]+$/u.test(value);
 
 const isParticipant = (conversation, userId) =>
   conversation.participants.some((p) => p.user.toString() === userId.toString());
+
+const hasSameUniversityParticipants = async (conversation) => {
+  const ids = [...new Set((conversation.participants ?? []).map((p) => String(p.user)))];
+  if (!ids.length) return false;
+
+  const users = await User.find({ _id: { $in: ids } })
+    .select("_id universityId")
+    .lean();
+
+  if (users.length !== ids.length) return false;
+  const universities = new Set(
+    users.map((user) => String(user.universityId ?? "").trim().toUpperCase())
+  );
+  return !universities.has("") && universities.size === 1;
+};
 
 const formatConversation = async (conv, currentUserId) => {
   const populated = await Conversation.findById(conv._id)
@@ -58,7 +76,11 @@ export const listConversations = async (req, res) => {
       .lean();
 
     const formatted = await Promise.all(
-      conversations.map((c) => formatConversation(c, req.user._id))
+      conversations.map(async (c) =>
+        (await hasSameUniversityParticipants(c))
+          ? formatConversation(c, req.user._id)
+          : null
+      )
     );
 
     res.json({ success: true, conversations: formatted.filter(Boolean) });
@@ -71,6 +93,9 @@ export const listConversations = async (req, res) => {
 export const getOrCreatePrivate = async (req, res) => {
   try {
     const recipientId = req.params.userId;
+    if (!isObjectId(recipientId)) {
+      return res.status(400).json({ success: false, message: "Invalid user ID" });
+    }
     if (recipientId === req.user._id.toString()) {
       return res.status(400).json({ success: false, message: "Cannot chat with yourself" });
     }
@@ -83,6 +108,14 @@ export const getOrCreatePrivate = async (req, res) => {
     const key = privateKeyFor(req.user._id, recipientId);
     let conversation = await Conversation.findOne({ privateKey: key });
 
+    if (
+      !(await hasSameUniversityParticipants({
+        participants: [{ user: req.user._id }, { user: recipientId }],
+      }))
+    ) {
+      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
+    }
+
     if (!conversation) {
       conversation = await Conversation.create({
         type:         "private",
@@ -91,6 +124,13 @@ export const getOrCreatePrivate = async (req, res) => {
         participants: [{ user: req.user._id }, { user: recipientId }],
         lastMessageAt: new Date(),
       });
+    }
+
+    if (
+      !isParticipant(conversation, req.user._id) ||
+      !(await hasSameUniversityParticipants(conversation))
+    ) {
+      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
     }
 
     const formatted = await formatConversation(conversation, req.user._id);
@@ -107,13 +147,22 @@ export const createGroup = async (req, res) => {
       return res.status(400).json({ success: false, message: "Group name is required" });
     }
 
+    if (participantIds !== undefined && !Array.isArray(participantIds)) {
+      return res.status(400).json({ success: false, message: "Participant IDs must be an array" });
+    }
+
     const ids = new Set([req.user._id.toString(), ...(participantIds ?? []).map(String)]);
+    const participants = [...ids].map((id) => ({ user: id }));
+    if (!(await hasSameUniversityParticipants({ participants }))) {
+      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
+    }
+
     const conversation = await Conversation.create({
       type:          "group",
       name:          name.trim(),
       semesterTag:   semesterTag?.trim() || null,
       createdBy:     req.user._id,
-      participants:  [...ids].map((id) => ({ user: id })),
+      participants,
       lastMessageAt: new Date(),
     });
 
@@ -126,10 +175,17 @@ export const createGroup = async (req, res) => {
 
 export const getMessages = async (req, res) => {
   try {
+    if (!isObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid conversation ID" });
+    }
+
     const conversation = await Conversation.findById(req.params.id);
     if (!conversation) return res.status(404).json({ success: false, message: "Conversation not found" });
     if (!isParticipant(conversation, req.user._id)) {
       return res.status(403).json({ success: false, message: "Not a participant" });
+    }
+    if (!(await hasSameUniversityParticipants(conversation))) {
+      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
     }
 
     const messages = await ChatMessage.find({ conversation: conversation._id })
@@ -144,15 +200,28 @@ export const getMessages = async (req, res) => {
 
     res.json({ success: true, messages: enriched });
   } catch (err) {
-    res.status(500).json({ success: false, message: "Failed to load messages", error: err.message });
+    console.error("getMessages error:", err);
+    res.status(500).json({ success: false, message: "Failed to load messages" });
   }
 };
 
 export const sendMessage = async (req, res) => {
   try {
-    const { text } = req.body;
-    if (!text?.trim()) {
+    if (!isObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid conversation ID" });
+    }
+
+    const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+    if (!text) {
       return res.status(400).json({ success: false, message: "Message cannot be empty" });
+    }
+    if (text.length > 4000) {
+      return res.status(400).json({ success: false, message: "Message cannot exceed 4000 characters" });
+    }
+
+    const idempotencyKey = req.get?.("Idempotency-Key") ?? req.headers?.["idempotency-key"];
+    if (idempotencyKey !== undefined && !isValidIdempotencyKey(idempotencyKey)) {
+      return res.status(400).json({ success: false, message: "Invalid idempotency key" });
     }
 
     const conversation = await Conversation.findById(req.params.id);
@@ -160,16 +229,46 @@ export const sendMessage = async (req, res) => {
     if (!isParticipant(conversation, req.user._id)) {
       return res.status(403).json({ success: false, message: "Not a participant" });
     }
+    if (!(await hasSameUniversityParticipants(conversation))) {
+      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
+    }
 
-    const message = await ChatMessage.create({
-      conversation: conversation._id,
-      sender:       req.user._id,
-      text:         text.trim(),
-      readBy:       [req.user._id],
-    });
+    const idempotencyFilter = idempotencyKey
+      ? {
+          conversation: conversation._id,
+          sender: req.user._id,
+          idempotencyKey,
+        }
+      : null;
+    let message = idempotencyFilter ? await ChatMessage.findOne(idempotencyFilter) : null;
+    let isNewMessage = !message;
 
-    conversation.lastMessage   = text.trim().slice(0, 500);
-    conversation.lastMessageAt = new Date();
+    if (!message) {
+      try {
+        message = await ChatMessage.create({
+          conversation: conversation._id,
+          sender:       req.user._id,
+          text,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+          readBy:       [req.user._id],
+        });
+      } catch (err) {
+        if (err.code !== 11000 || !idempotencyFilter) throw err;
+        message = await ChatMessage.findOne(idempotencyFilter);
+        if (!message) throw err;
+        isNewMessage = false;
+      }
+    }
+
+    if (message.text !== text) {
+      return res.status(409).json({
+        success: false,
+        message: "This idempotency key was already used for a different message",
+      });
+    }
+
+    conversation.lastMessage   = message.text.slice(0, 500);
+    conversation.lastMessageAt = message.createdAt ?? new Date();
     await conversation.save();
 
     const populated = await message.populate("sender", USER_POPULATE);
@@ -179,12 +278,22 @@ export const sendMessage = async (req, res) => {
       conversationId: conversation._id.toString(),
     };
 
-    socketEmitter.emitChatMessage(conversation._id.toString(), payload);
+    if (isNewMessage) {
+      try {
+        socketEmitter.emitChatMessage(conversation._id.toString(), payload, conversation.participants);
+      } catch (err) {
+        console.error("sendMessage socket notification error:", err);
+      }
+      try {
+        await notifyNewChatMessage(conversation, message, payload.sender?.name);
+      } catch (err) {
+        console.error("sendMessage push notification error:", err);
+      }
+    }
 
-    await notifyNewChatMessage(conversation, message, payload.sender?.name);
-
-    res.status(201).json({ success: true, message: payload });
+    res.status(isNewMessage ? 201 : 200).json({ success: true, message: payload });
   } catch (err) {
-    res.status(500).json({ success: false, message: "Failed to send message", error: err.message });
+    console.error("sendMessage error:", err);
+    res.status(500).json({ success: false, message: "Failed to send message" });
   }
 };

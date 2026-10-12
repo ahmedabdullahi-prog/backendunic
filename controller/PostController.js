@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import Post from "../model/Post.js";
 import PostBookmark from "../model/PostBookmark.js";
 import PostReport from "../model/PostReport.js";
@@ -63,6 +64,9 @@ export const translatePost = async (req, res) => {
 export const getUserPostsByUser = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(404).json({ success: false, message: "User not found", posts: [] });
+    }
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(parseInt(req.query.limit, 10) || 20, 50);
  
@@ -86,6 +90,9 @@ export const getUserPostsByUser = async (req, res) => {
 export const getUserProfileStats = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(404).json({ success: false, message: "User not found", stats: { postsCount: 0, totalLikes: 0, totalComments: 0 } });
+    }
 
     const posts = await Post.find({ author: id, status: { $ne: "deleted" } })
       .select("likes comments")
@@ -476,6 +483,9 @@ export const toggleBookmark = async (req, res) => {
 
 export const getCommunityUser = async (req, res) => {
   try {
+    if (!req.params.id || !mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
     const user = await User.findById(req.params.id).select(AUTHOR_FIELDS + " email bio").lean();
     if (!user || user.deletedAt) {
       return res.status(404).json({ success: false, message: "User not found" });

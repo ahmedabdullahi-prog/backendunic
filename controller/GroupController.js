@@ -7,9 +7,11 @@ import { logAction } from "../middleware/groupPermissions.js";
 const USER_POPULATE = "name photo role department universityId studentId semester office";
 
 const formatGroup = async (group) => {
+  if (!group?._id) return group;
   const populated = await Group.findById(group._id).populate("members.user", USER_POPULATE).lean();
+  if (!populated) return group;
   const members = await Promise.all(
-    (populated.members ?? []).map(async (m) => ({ ...m, user: await enrichAuthor(m.user) }))
+    (populated.members ?? []).map(async (m) => ({ ...m, user: m?.user ? await enrichAuthor(m.user) : null }))
   );
   return { ...populated, members, memberCount: members.length };
 };

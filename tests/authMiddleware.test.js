@@ -60,4 +60,17 @@ describe("protect middleware", () => {
     expect(mocks.verifyAccessToken).not.toHaveBeenCalled();
     expect(mocks.findById).not.toHaveBeenCalled();
   });
+
+  it("returns 401 when the supplied access token has expired", async () => {
+    mocks.verifyAccessToken.mockReturnValue(null);
+    const req = {
+      cookies: { accessToken: "expired-token" },
+      headers: {},
+    };
+
+    const error = await runProtect(req);
+
+    expect(error).toMatchObject({ statusCode: 401, message: "Access token expired." });
+    expect(mocks.findById).not.toHaveBeenCalled();
+  });
 });

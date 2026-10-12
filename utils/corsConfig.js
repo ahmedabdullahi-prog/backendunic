@@ -38,6 +38,7 @@ export const createCorsOptions = (env = process.env) => {
       "Authorization",
       "Cache-Control",
       "X-Requested-With",
+      "Idempotency-Key",
     ],
     exposedHeaders: ["Set-Cookie"],
   };

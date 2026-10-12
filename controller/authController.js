@@ -103,9 +103,15 @@ export const refreshToken = catchAsync(async (req, res) => {
   };
   const ip = req.ip || req.socket?.remoteAddress;
 
-  const { accessToken, refreshToken: newRefreshToken } =
-    await authService.rotateRefreshToken(refreshToken, device, ip);
+  let rotatedTokens;
+  try {
+    rotatedTokens = await authService.rotateRefreshToken(refreshToken, device, ip);
+  } catch (err) {
+    if (err.statusCode === 401) clearAuthCookies(res, req);
+    throw err;
+  }
 
+  const { accessToken, refreshToken: newRefreshToken } = rotatedTokens;
   setAuthCookies(res, accessToken, newRefreshToken, req);
 
   return res.status(200).json(

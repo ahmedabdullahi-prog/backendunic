@@ -263,16 +263,17 @@ export const socketEmitter = {
         io.to("community:feed").emit("comment:deleted", data);
     },
 
-    emitChatMessage: (conversationId, message) => {
+    emitChatMessage: (conversationId, message, participants = []) => {
         if (!io) return;
         io.to(`chat:${conversationId}`).emit("chat:message", message);
-        // notify each participant's personal room for sidebar updates
-        if (message?.conversationId) {
-            io.emit("chat:conversation_updated", {
-                conversationId: message.conversationId,
-                lastMessage: message.text,
-                lastMessageAt: message.createdAt,
-            });
+        const update = {
+            conversationId: String(conversationId),
+            lastMessage: message?.text,
+            lastMessageAt: message?.createdAt,
+        };
+        for (const participant of participants) {
+            const userId = participant?.user?._id ?? participant?.user;
+            if (userId) io.to(`user:${userId}`).emit("chat:conversation_updated", update);
         }
     },
 
