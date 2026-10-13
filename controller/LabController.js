@@ -11,29 +11,82 @@
 //   POST /api/labs/code/run            (now REAL execution — see below)
 
 import { v4 as uuidv4 } from "uuid";
+import mongoose from "mongoose";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
+import Exam from "../model/Exam.js";
 import Submission from "../model/Submission.js";
+import {
+  assertExamCurrentlyEnterable,
+  assertStudentCanAccessExam,
+} from "../services/examEligibility.service.js";
 import {
   acquireSession,
   execCommand,
   stopSession,
-  stopStudentSessions,
   validateTasks,
   getActiveSessions,
-  listFiles,
+  getSessionMetadata,
 } from "../services/DockerService.js";
 import { runCode, SUPPORTED_LANGUAGES } from "../services/CodeRunnerService.js";
 import { isRemoteExecutionConfigured, runCodeRemotely } from "../services/ExecutionClientService.js";
 import { isAzureSessionsConfigured, runPythonInAzureSession } from "../services/AzureSessionsService.js";
 import { runQuery } from "../services/SqlLabService.js";
 
+async function assertActiveExamAttempt(user, examId, questionId) {
+  if (!mongoose.isValidObjectId(examId)) {
+    throw new AppError("Invalid exam id.", 400);
+  }
+  const exam = await Exam.findById(examId)
+    .populate({ path: "classId", select: "status" });
+  if (!exam) throw new AppError("Exam not found.", 404);
+  await assertExamCurrentlyEnterable(exam);
+  await assertStudentCanAccessExam(user, exam);
+
+  const submission = await Submission.findOne({
+    examId,
+    studentId: user._id,
+    status: "in-progress",
+  }).select("sessionEndsAt").lean();
+  if (!submission) {
+    throw new AppError("Start an eligible exam attempt before using the Linux lab.", 403);
+  }
+  if (!submission.sessionEndsAt || new Date(submission.sessionEndsAt) <= new Date()) {
+    throw new AppError("The exam deadline has passed.", 410);
+  }
+
+  if (questionId) {
+    const question = exam.questions.id(questionId);
+    if (!question || question.type !== "os_linux") {
+      throw new AppError("This exam question does not provide a Linux lab.", 403);
+    }
+    return { exam, question };
+  }
+  return { exam };
+}
+
+async function assertOwnedTerminalSession(user, sessionId, questionId) {
+  if (typeof sessionId !== "string" || !sessionId) {
+    throw new AppError("Terminal session id is required.", 400);
+  }
+  const metadata = getSessionMetadata(sessionId);
+  if (!metadata) {
+    throw new AppError("Terminal session expired. Start the lab again.", 410);
+  }
+  if (metadata.studentId !== String(user._id)) {
+    throw new AppError("You do not own this terminal session.", 403);
+  }
+  return assertActiveExamAttempt(user, metadata.examId, questionId);
+}
+
 // ─── POST /api/labs/terminal/start ───────────────────────────────────────────
 export const startTerminal = catchAsync(async (req, res) => {
   const studentId = req.user._id;
-  const { examId } = req.body;
+  const { examId, questionId } = req.body;
 
   if (!examId) throw new AppError("examId is required", 400);
+  if (!questionId) throw new AppError("questionId is required", 400);
+  await assertActiveExamAttempt(req.user, examId, questionId);
 
   // acquireSession pulls from the pre-warmed pool (~0ms) or creates a new
   // container on demand if the pool is exhausted during a burst.
@@ -66,16 +119,9 @@ export const startTerminal = catchAsync(async (req, res) => {
 export const runTerminalCommand = catchAsync(async (req, res) => {
   const { sessionId, command } = req.body;
 
-  if (!sessionId) throw new AppError("sessionId is required", 400);
-  if (!command)   throw new AppError("command is required", 400);
-
-  const BLOCKED = /\b(curl|wget|nc|ncat|python3?\s+-c.*socket|bash\s+-i)\b/i;
-  if (BLOCKED.test(command)) {
-    return res.status(200).json({
-      status: "success",
-      data: { output: "Permission denied: network tools are disabled in the exam sandbox.", clear: false },
-    });
-  }
+  if (typeof command !== "string" || !command) throw new AppError("command is required", 400);
+  if (command.length > 20_000) throw new AppError("Command exceeds the maximum allowed size.", 413);
+  await assertOwnedTerminalSession(req.user, sessionId);
 
   const special = command.trim();
   if (special === "clear" || special === "cls") {
@@ -97,17 +143,22 @@ export const runTerminalCommand = catchAsync(async (req, res) => {
 // ─── POST /api/labs/terminal/stop ─────────────────────────────────────────────
 export const stopTerminal = catchAsync(async (req, res) => {
   const { sessionId } = req.body;
-  if (sessionId) await stopSession(sessionId);
+  const metadata = getSessionMetadata(sessionId);
+  if (!metadata) throw new AppError("Terminal session expired.", 410);
+  if (metadata.studentId !== String(req.user._id)) {
+    throw new AppError("You do not own this terminal session.", 403);
+  }
+  await stopSession(sessionId);
 
   res.status(200).json({ status: "success", message: "Terminal session ended." });
 });
 
 // ─── POST /api/labs/terminal/validate ─────────────────────────────────────────
 export const validateLabTasks = catchAsync(async (req, res) => {
-  const { sessionId, validationCommands } = req.body;
-
-  if (!sessionId) throw new AppError("sessionId is required", 400);
-  if (!Array.isArray(validationCommands) || validationCommands.length === 0) {
+  const { sessionId, questionId } = req.body;
+  const { question } = await assertOwnedTerminalSession(req.user, sessionId, questionId);
+  const validationCommands = question.validationCommands || [];
+  if (validationCommands.length === 0) {
     return res.status(200).json({
       status: "success",
       data: { results: [], totalEarned: 0, totalPossible: 0, manualReview: true },

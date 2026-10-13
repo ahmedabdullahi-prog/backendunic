@@ -102,7 +102,7 @@ describe("student exam discovery", () => {
       duration: 45,
       status: "available",
       canStart: true,
-      canUseExamGuard: true,
+      canStartInBrowser: true,
     });
     expect(JSON.stringify(result.body)).not.toContain("MUST-NOT-LEAK");
   });
@@ -140,11 +140,11 @@ describe("student exam discovery", () => {
     expect(submitted.body.data.exams[0]).toMatchObject({
       status: "submitted",
       canStart: false,
-      canUseExamGuard: false,
+      canStartInBrowser: false,
     });
   });
 
-  it("returns exam details regardless of roster membership and blocks SEB exams from ExamGuard", async () => {
+  it("returns exam details regardless of roster membership and keeps SEB-only exams off the Chrome launch path", async () => {
     const sebExam = {
       ...exam,
       security: { ...exam.security, sebRequired: true },
@@ -166,13 +166,13 @@ describe("student exam discovery", () => {
       title: exam.title,
       instructions: exam.instructions,
       canStart: true,
-      canUseExamGuard: false,
+      canStartInBrowser: false,
       sebRequired: true,
     });
     expect(JSON.stringify(result.body)).not.toContain("MUST-NOT-LEAK");
   });
 
-  it("blocks ExamGuard launch when microphone monitoring is required", async () => {
+  it("allows browser launch when explicitly configured microphone monitoring is required", async () => {
     const microphoneExam = {
       ...exam,
       security: { ...exam.security, microphoneRequired: true },
@@ -190,7 +190,7 @@ describe("student exam discovery", () => {
       user: student,
     });
     expect(result.body.data.exam.canStart).toBe(true);
-    expect(result.body.data.exam.canUseExamGuard).toBe(false);
+    expect(result.body.data.exam.canStartInBrowser).toBe(true);
     expect(result.body.data.exam.security.microphoneRequired).toBe(true);
   });
 

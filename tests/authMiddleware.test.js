@@ -51,17 +51,13 @@ describe("protect middleware", () => {
     expect(mocks.verifyAccessToken).toHaveBeenCalledWith("cookie-token");
   });
 
-  it("classifies only a signed ExamGuard token as desktop-authenticated", async () => {
-    const req = { headers: { authorization: "Bearer signed-token" } };
-    mocks.verifyAccessToken.mockReturnValue({ id: "user-1", clientType: "examguard" });
+  it("does not use a client claim to authorize an authenticated browser request", async () => {
+    const req = { headers: { authorization: "Bearer current-header-token" } };
+    mocks.verifyAccessToken.mockReturnValue({ id: "user-1", clientType: "arbitrary" });
 
     expect(await runProtect(req)).toBeUndefined();
-    expect(req.authClient).toBe("examguard");
-
-    const ordinaryRequest = { headers: { authorization: "Bearer signed-token" } };
-    mocks.verifyAccessToken.mockReturnValue({ id: "user-1", clientType: "web" });
-    expect(await runProtect(ordinaryRequest)).toBeUndefined();
-    expect(ordinaryRequest.authClient).toBe("web");
+    expect(req.user).toMatchObject({ _id: "user-1", role: "student" });
+    expect(req).not.toHaveProperty("authClient");
   });
 
   it("returns 401 when neither a bearer token nor cookie is supplied", async () => {

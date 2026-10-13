@@ -1,12 +1,11 @@
 // backend/routes/examRoutes.js
 import express from "express";
 import { protect } from "../middleware/AuthMiddleware.js";
-import { requireExamGuard } from "../middleware/RequireExamGuard.js";
 import { protectTeacher } from "../middleware/ProtectTeacher.js";
 import gradingRoutes from "./gradingRoutes.js";
 import {
-  createExamGuardLaunchTicket,
-  redeemExamGuardLaunchTicket,
+  createBrowserExamLaunchToken,
+  redeemBrowserExamLaunchToken,
 } from "../controller/ExamLaunchController.js";
 import { runStudentExamCode } from "../controller/ExamCodeController.js";
 import {
@@ -14,9 +13,9 @@ import {
   getStudentExams,
 } from "../controller/StudentExamController.js";
 import {
-  launchTicketIssueLimiter,
-  launchTicketIssueUserLimiter,
-  launchTicketRedeemLimiter,
+  examLaunchTokenIssueLimiter,
+  examLaunchTokenIssueUserLimiter,
+  examLaunchTokenRedeemLimiter,
   examCodeRunLimiter,
   examProctorHeartbeatLimiter,
 } from "../middleware/rateLimiter.js";
@@ -43,10 +42,6 @@ import {
   autosaveExam,
   proctorHeartbeat,
   getExamLiveMonitor,
-  createExamLaunchToken,
-  consumeExamLaunchToken,
-  recordExamFault,
-  getFaultStatus,
 } from "../controller/ExamController.js";
 
 const router = express.Router();
@@ -69,47 +64,42 @@ router.get("/:examId/live-monitor", protectTeacher, getExamLiveMonitor);
 router.post("/upload-image", protectTeacher, uploadExamImage);
 router.post("/generate-ai-questions", protectTeacher, generateAiQuestions);
 
-// ── Public — fetched by SEB itself, no cookies/JWT available ─────────
+// ── Public — Safe Exam Browser configuration ────────────────────────
 router.get("/student/seb-launch", getStudentSebLaunchConfig);
-router.get("/session/:launchToken", consumeExamLaunchToken); // <-- the missing route
 
 // ── Student (protected — normal browser tab, already logged in) ─────
 router.get("/student", protect, getStudentExams);
 router.get("/student/:examId/details", protect, getStudentExamDetails);
 router.post(
-  "/student/launch-ticket/redeem",
-  launchTicketRedeemLimiter,
-  redeemExamGuardLaunchTicket,
+  "/student/launch-token/redeem",
+  protect,
+  examLaunchTokenRedeemLimiter,
+  redeemBrowserExamLaunchToken,
 );
 router.post("/student/validate-token", protect, validateExamToken);
 router.post(
-  "/student/:examId/launch-ticket",
+  "/student/:examId/launch-token",
   protect,
-  launchTicketIssueLimiter,
-  launchTicketIssueUserLimiter,
-  createExamGuardLaunchTicket,
+  examLaunchTokenIssueLimiter,
+  examLaunchTokenIssueUserLimiter,
+  createBrowserExamLaunchToken,
 );
-router.post("/student/:examId/launch-token", protect, createExamLaunchToken); // <-- also missing
-router.get("/student/:examId/start", protect, requireExamGuard, startExamSession);
+router.get("/student/:examId/start", protect, startExamSession);
 router.post(
   "/student/:examId/questions/:questionId/run",
   protect,
-  requireExamGuard,
   examCodeRunLimiter,
   runStudentExamCode,
 );
-router.get("/student/:examId/session-status", protect, requireExamGuard, getExamSessionStatus);
-router.post("/student/:examId/submit", protect, requireExamGuard, submitExam);
-router.post("/student/:examId/log-cheating", protect, requireExamGuard, logCheating);
-router.post("/student/:examId/autosave", protect, requireExamGuard, autosaveExam);
+router.get("/student/:examId/session-status", protect, getExamSessionStatus);
+router.post("/student/:examId/submit", protect, submitExam);
+router.post("/student/:examId/log-cheating", protect, logCheating);
+router.post("/student/:examId/autosave", protect, autosaveExam);
 router.post(
   "/student/:examId/proctor-heartbeat",
   protect,
-  requireExamGuard,
   examProctorHeartbeatLimiter,
   proctorHeartbeat,
 );
-router.post("/student/:examId/record-fault", protect, requireExamGuard, recordExamFault);
-router.get("/student/:examId/fault-status", protect, requireExamGuard, getFaultStatus);
 
 export default router;

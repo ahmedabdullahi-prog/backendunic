@@ -44,36 +44,36 @@ export const verificationLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-export const launchTicketIssueLimiter = rateLimit({
+export const examLaunchTokenIssueLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 5,
   message: {
     success: false,
-    message: "Too many launch tickets requested. Please try again later.",
+    message: "Too many exam launch requests. Please try again later.",
   },
   standardHeaders: true,
   legacyHeaders: false,
 });
 
-export const launchTicketIssueUserLimiter = rateLimit({
+export const examLaunchTokenIssueUserLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 5,
   keyGenerator: (req) =>
     req.user?._id?.toString() || req.user?.id?.toString() || ipKeyGenerator(req.ip),
   message: {
     success: false,
-    message: "Too many launch tickets requested. Please try again later.",
+    message: "Too many exam launch requests. Please try again later.",
   },
   standardHeaders: true,
   legacyHeaders: false,
 });
 
-export const launchTicketRedeemLimiter = rateLimit({
+export const examLaunchTokenRedeemLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
   message: {
     success: false,
-    message: "Too many launch attempts. Please try again later.",
+    message: "Too many exam launch attempts. Please try again later.",
   },
   standardHeaders: true,
   legacyHeaders: false,

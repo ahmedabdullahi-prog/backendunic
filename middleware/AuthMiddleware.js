@@ -42,9 +42,8 @@ export const protect = catchAsync(async (req, res, next) => {
     if (user.status !== "active") {
         throw new AppError(`Account is ${user.status}`, 403);
     }
-
     req.user = user;
-    req.authClient = decoded.clientType === "examguard" ? "examguard" : "web";
+    req.user = user;
 
     next();
 });

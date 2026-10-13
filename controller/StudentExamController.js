@@ -66,9 +66,8 @@ function studentExamSummary(exam, submission, now) {
     duration: exam.timeLimit,
     status,
     canStart,
-    canUseExamGuard: canStart &&
+    canStartInBrowser: canStart &&
       !exam.security?.sebRequired &&
-      !exam.security?.microphoneRequired &&
       !exam.security?.browserLock,
     sebRequired: Boolean(exam.security?.sebRequired),
     attemptStatus: submission?.status || null,

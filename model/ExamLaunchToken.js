@@ -5,7 +5,7 @@ const examLaunchTokenSchema = new mongoose.Schema(
     token: { type: String, required: true, unique: true },
     purpose: {
       type: String,
-      enum: ["legacy", "seb", "useb", "examguard"],
+      enum: ["legacy", "seb", "useb", "browser"],
       default: "legacy",
       index: true,
     },
