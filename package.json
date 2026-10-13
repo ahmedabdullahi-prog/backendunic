@@ -15,6 +15,7 @@
     "seed:teacher": "node seedTeacher.js",
     "seed:all": "node seedAll.js",
     "seed:t1": "node seedT1.js",
+    "seed:assign-database-systems": "node seedAssignDatabaseSystems.js",
     "seed:seat": "node seat.js"
   },
   "dependencies": {
