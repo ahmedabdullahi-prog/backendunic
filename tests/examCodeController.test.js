@@ -6,12 +6,20 @@ const {
   assertExamCurrentlyEnterable,
   assertStudentCanAccessExam,
   runCode,
+  isAzureSessionsConfigured,
+  runPythonInAzureSession,
+  isRemoteExecutionConfigured,
+  runCodeRemotely,
 } = vi.hoisted(() => ({
   examFindById: vi.fn(),
   submissionFindOne: vi.fn(),
   assertExamCurrentlyEnterable: vi.fn(),
   assertStudentCanAccessExam: vi.fn(),
   runCode: vi.fn(),
+  isAzureSessionsConfigured: vi.fn(),
+  runPythonInAzureSession: vi.fn(),
+  isRemoteExecutionConfigured: vi.fn(),
+  runCodeRemotely: vi.fn(),
 }));
 
 vi.mock("../model/Exam.js", () => ({ default: { findById: examFindById } }));
@@ -19,6 +27,14 @@ vi.mock("../model/Submission.js", () => ({ default: { findOne: submissionFindOne
 vi.mock("../services/examEligibility.service.js", () => ({
   assertExamCurrentlyEnterable,
   assertStudentCanAccessExam,
+}));
+vi.mock("../services/AzureSessionsService.js", () => ({
+  isAzureSessionsConfigured,
+  runPythonInAzureSession,
+}));
+vi.mock("../services/ExecutionClientService.js", () => ({
+  isRemoteExecutionConfigured,
+  runCodeRemotely,
 }));
 vi.mock("../services/CodeRunnerService.js", () => ({
   runCode,
@@ -71,6 +87,8 @@ describe("ExamGuard code execution authorization", () => {
     });
     assertExamCurrentlyEnterable.mockResolvedValue(undefined);
     assertStudentCanAccessExam.mockResolvedValue(undefined);
+    isAzureSessionsConfigured.mockReturnValue(false);
+    isRemoteExecutionConfigured.mockReturnValue(false);
     runCode.mockResolvedValue({
       ok: true,
       output: "42",
@@ -128,5 +146,83 @@ describe("ExamGuard code execution authorization", () => {
     expect(result.statusCode).toBe(200);
     expect(assertStudentCanAccessExam).toHaveBeenCalledWith(request().user, exam);
     expect(runCode).toHaveBeenCalledOnce();
+  });
+
+  it("returns controlled 503 service unavailable when Docker socket is missing", async () => {
+    const enoentErr = new Error("connect ENOENT /var/run/docker.sock");
+    enoentErr.code = "ENOENT";
+    runCode.mockRejectedValueOnce(enoentErr);
+
+    await expect(invoke(request())).rejects.toMatchObject({
+      statusCode: 503,
+      message: expect.stringContaining("Code execution service is temporarily unavailable"),
+    });
+    // Ensure student's submission wasn't modified or duplicated
+    expect(submissionFindOne).toHaveBeenCalledOnce();
+  });
+
+  it("returns controlled 503 when remote runner bridge is unavailable", async () => {
+    isRemoteExecutionConfigured.mockReturnValue(true);
+    runCodeRemotely.mockResolvedValueOnce({
+      statusCode: 503,
+      result: { ok: false, output: "Code execution service is temporarily unavailable. Please try again later.", exitCode: -1, executionTime: 0 },
+    });
+
+    await expect(invoke(request())).rejects.toMatchObject({
+      statusCode: 503,
+      message: expect.stringContaining("temporarily unavailable"),
+    });
+    expect(runCode).not.toHaveBeenCalled();
+  });
+
+  it("executes successfully via remote execution bridge when configured", async () => {
+    isRemoteExecutionConfigured.mockReturnValue(true);
+    runCodeRemotely.mockResolvedValueOnce({
+      statusCode: 200,
+      result: { ok: true, output: "hello from bridge\n", exitCode: 0, executionTime: 120, timedOut: false },
+    });
+
+    const result = await invoke(request());
+    expect(result.statusCode).toBe(200);
+    expect(result.body.data.output).toBe("hello from bridge\n");
+    expect(result.body.data.ok).toBe(true);
+    expect(runCodeRemotely).toHaveBeenCalledWith("python", "print(42)", "");
+    expect(runCode).not.toHaveBeenCalled();
+  });
+
+  it("executes python via Azure dynamic sessions when configured", async () => {
+    isAzureSessionsConfigured.mockReturnValue(true);
+    runPythonInAzureSession.mockResolvedValueOnce({
+      ok: true,
+      output: "Azure output\n",
+      exitCode: 0,
+      executionTime: 85,
+      timedOut: false,
+    });
+
+    const result = await invoke(request());
+    expect(result.statusCode).toBe(200);
+    expect(result.body.data.output).toBe("Azure output\n");
+    expect(runPythonInAzureSession).toHaveBeenCalledWith(
+      `student-1-${exam._id}-${questionId}`,
+      "print(42)",
+    );
+    expect(runCode).not.toHaveBeenCalled();
+  });
+
+  it("handles execution timeout safely with timedOut flag without losing student code", async () => {
+    runCode.mockResolvedValueOnce({
+      ok: false,
+      output: "Infinite loop\n[Execution timed out after 10s]",
+      exitCode: -1,
+      executionTime: 10005,
+      timedOut: true,
+    });
+
+    const result = await invoke(request());
+    expect(result.statusCode).toBe(200);
+    expect(result.body.data.timedOut).toBe(true);
+    expect(result.body.data.ok).toBe(false);
+    expect(result.body.data.output).toContain("[Execution timed out");
   });
 });

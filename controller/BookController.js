@@ -1,4 +1,5 @@
 import fs from "fs";
+import https from "node:https";
 import mongoose from "mongoose";
 import Book from "../model/Book.js";
 import { AppError } from "../utils/AppError.js";
@@ -9,6 +10,12 @@ import {
   getSignedEbookUrl,
 } from "../utils/cloudinaryFiles.js";
 import { socketEmitter } from "../socket/socketEmitter.js";
+
+const cloudinaryAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: 50,
+  timeout: 30_000,
+});
 
 const escapeRegex = (s = "") => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

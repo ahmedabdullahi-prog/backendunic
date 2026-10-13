@@ -215,7 +215,7 @@ const seed = async () => {
       const course = await Course.findOneAndUpdate(
         { courseCode: courseData.courseCode },
         { $set: courseData },
-        { new: true, upsert: true }
+        { returnDocument: "after", upsert: true }
       );
       createdCourses.push(course);
       console.log(`Course ready: ${course.courseCode} - ${course.title}`);
@@ -244,7 +244,7 @@ const seed = async () => {
             status: "active",
           },
         },
-        { new: true, upsert: true }
+        { returnDocument: "after", upsert: true }
       );
 
       createdClasses.push(cls);

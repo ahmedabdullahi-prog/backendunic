@@ -199,6 +199,21 @@ export const executeCode = catchAsync(async (req, res) => {
     const result = await runCode(language, code, stdin);
     res.status(200).json({ status: "success", data: result });
   } catch (err) {
+    if (
+      err.statusCode === 503 ||
+      err.code === "ENOENT" ||
+      err.code === "ECONNREFUSED" ||
+      err.code === "EACCES" ||
+      err.message?.includes("connect ENOENT") ||
+      err.message?.includes("connect ECONNREFUSED") ||
+      err.message?.includes("Docker daemon not connected") ||
+      err.message?.includes("disabled in this environment")
+    ) {
+      return res.status(503).json({
+        status: "error",
+        message: "Code execution service is temporarily unavailable. Please try again later.",
+      });
+    }
     // Execution failures (bad code, compile errors, etc.) are still a
     // "successful" API call — they come back as ok:false with the error
     // text so the frontend can show it in the console panel, not a 500.

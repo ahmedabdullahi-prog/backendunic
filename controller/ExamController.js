@@ -705,7 +705,7 @@ export const startExamSession = catchAsync(async (req, res) => {
             sessionEndsAt,
           },
         },
-        { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, runValidators: true },
       );
     } catch (error) {
       if (error?.code !== 11000) throw error;
@@ -863,7 +863,7 @@ export const submitExam = catchAsync(async (req, res) => {
   const finalized = await Submission.findOneAndUpdate(
     finalizeFilter,
     { $set: update },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   );
 
   if (!finalized) {
@@ -1022,7 +1022,7 @@ export const autosaveExam = catchAsync(async (req, res) => {
   const saved = await Submission.findOneAndUpdate(
     autosaveFilter,
     { $set: update },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   );
   if (!saved) {
     const latest = await Submission.findOne({ _id: submission._id, examId, studentId });

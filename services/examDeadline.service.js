@@ -51,7 +51,7 @@ export async function finalizeExpiredSubmission({
         updatedAt: current.updatedAt,
       },
       { $set: update },
-      { new: true, runValidators: true },
+      { returnDocument: "after", runValidators: true },
     );
     if (finalized) return finalized;
   }

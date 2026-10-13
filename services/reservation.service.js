@@ -327,7 +327,7 @@ export const createReservationService = async (user, body) => {
       const seat = await Seat.findOneAndUpdate(
         { _id: seatId, isActive: true },
         { $inc: { __v: 1 } },
-        { new: true, session }
+        { returnDocument: "after", session }
       );
       if (!seat) throw new AppError("Seat unavailable", 404);
 

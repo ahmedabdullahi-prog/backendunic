@@ -5,6 +5,8 @@ import {
   assertStudentCanAccessExam,
 } from "../services/examEligibility.service.js";
 import { runCode, SUPPORTED_LANGUAGES } from "../services/CodeRunnerService.js";
+import { isAzureSessionsConfigured, runPythonInAzureSession } from "../services/AzureSessionsService.js";
+import { isRemoteExecutionConfigured, runCodeRemotely } from "../services/ExecutionClientService.js";
 import { assertSebIfRequired } from "../utils/sebCheck.js";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
@@ -55,7 +57,67 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
     throw new AppError("This programming language is not enabled for this question.", 403);
   }
 
-  const result = await runCode(language, code, stdin);
+  let result;
+
+  // 1. Python in Azure Dynamic Sessions pool (if configured)
+  if (language === "python" && isAzureSessionsConfigured()) {
+    try {
+      const sessionIdentifier = `${req.user._id}-${examId}-${questionId}`;
+      result = await runPythonInAzureSession(sessionIdentifier, code);
+    } catch (azureErr) {
+      console.error("[ExamCodeController] Azure Sessions failed, attempting fallback:", azureErr.message);
+      if (!isRemoteExecutionConfigured() && process.env.ENABLE_DOCKER_SANDBOX !== "true") {
+        throw new AppError("Code execution service is temporarily unavailable. Please try again later.", 503);
+      }
+    }
+  }
+
+  // 2. Multi-language Remote Execution Bridge (if configured)
+  if (!result && isRemoteExecutionConfigured()) {
+    const remote = await runCodeRemotely(language, code, stdin);
+    if (remote.statusCode === 503) {
+      throw new AppError(
+        remote.result?.output || "Code execution service is temporarily unavailable. Please try again later.",
+        503,
+      );
+    }
+    if (remote.statusCode !== 200) {
+      throw new AppError(
+        remote.result?.output || "Code execution service rejected the request.",
+        remote.statusCode || 503,
+      );
+    }
+    result = remote.result;
+  }
+
+  // 3. Local Docker sandbox fallback
+  if (!result) {
+    if (process.env.ENABLE_DOCKER_SANDBOX === "false" && !process.env.DOCKER_HOST && !process.env.DOCKER_SOCKET_PATH) {
+      throw new AppError(
+        "Code execution service is not configured or available in this environment. Please try again later.",
+        503,
+      );
+    }
+    try {
+      result = await runCode(language, code, stdin);
+    } catch (err) {
+      if (
+        err.statusCode === 503 ||
+        err.code === "ENOENT" ||
+        err.code === "ECONNREFUSED" ||
+        err.code === "EACCES" ||
+        err.message?.includes("connect ENOENT") ||
+        err.message?.includes("connect ECONNREFUSED") ||
+        err.message?.includes("Docker daemon not connected")
+      ) {
+        throw new AppError(
+          "Code execution service is temporarily unavailable. Please try again later.",
+          503,
+        );
+      }
+      throw err;
+    }
+  }
   return res.status(200).json({
     status: "success",
     data: {

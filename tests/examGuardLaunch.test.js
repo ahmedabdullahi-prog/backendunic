@@ -213,7 +213,7 @@ describe("ExamGuard launch tickets", () => {
       $set: { usedAt: expect.any(Date) },
     });
     expect(launchFindOneAndUpdate.mock.calls[0][2]).toMatchObject({
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     });
     expect(createDesktopSession).toHaveBeenCalledWith(

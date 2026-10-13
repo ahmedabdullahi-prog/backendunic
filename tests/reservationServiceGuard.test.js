@@ -97,7 +97,7 @@ describe("reservation creation guards", () => {
     expect(mocks.seat.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ isActive: true }),
       { $inc: { __v: 1 } },
-      expect.objectContaining({ session, new: true })
+      expect.objectContaining({ session, returnDocument: "after" })
     );
     expect(mocks.reservation.create).toHaveBeenCalledTimes(1);
     expect(session.withTransaction).toHaveBeenCalledTimes(1);

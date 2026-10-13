@@ -118,7 +118,9 @@ const submissionSchema = new mongoose.Schema(
 );
 
 submissionSchema.index({ examId: 1, studentId: 1 }, { unique: true });
+submissionSchema.index({ studentId: 1, examId: 1 });
 submissionSchema.index({ examId: 1, status: 1 });
 submissionSchema.index({ examId: 1, resultsVisible: 1 });
+submissionSchema.index({ examId: 1, needsReview: 1 });
 
 export default mongoose.model("Submission", submissionSchema);
