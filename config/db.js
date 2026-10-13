@@ -1,6 +1,27 @@
 import mongoose from "mongoose";
+import { MongoClient } from "mongodb";
 import { db } from "./config.js";
 import chalk from "chalk";
+
+export function validateDatabaseUrl(value) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("DATABASEURL is missing. Set it in Backend/.env to your MongoDB connection string.");
+  }
+
+  if (value !== value.trim() || /\s/.test(value)) {
+    throw new Error("DATABASEURL is invalid. Provide a valid mongodb:// or mongodb+srv:// URI.");
+  }
+
+  if (!/^mongodb(?:\+srv)?:\/\//i.test(value)) {
+    throw new Error("DATABASEURL is invalid. Provide a valid mongodb:// or mongodb+srv:// URI.");
+  }
+
+  try {
+    new MongoClient(value);
+  } catch {
+    throw new Error("DATABASEURL is invalid. Provide a valid mongodb:// or mongodb+srv:// URI.");
+  }
+}
 
 /**
  * Connect to MongoDB.
@@ -8,11 +29,7 @@ import chalk from "chalk";
  * requests while Mongoose is still buffering operations.
  */
 export async function connectDB() {
-  if (!db) {
-    throw new Error(
-      "DATABASEURL is missing. Set it in Backend/.env (MongoDB Atlas connection string)."
-    );
-  }
+  validateDatabaseUrl(db);
 
   try {
     await mongoose.connect(db, {
@@ -27,21 +44,21 @@ export async function connectDB() {
     mongoose.connection.on("disconnected", () => {
       console.error(chalk.red(" MongoDB disconnected"));
     });
-    mongoose.connection.on("error", (err) => {
-      console.error(chalk.red(" MongoDB error:"), err.message);
+    mongoose.connection.on("error", () => {
+      console.error(chalk.red(" MongoDB connection error."));
     });
-  } catch (error) {
-    console.error(` ${chalk.red("Error connecting to the database:")} ${error.message}`);
+  } catch {
+    console.error(` ${chalk.red("Error connecting to the database.")}`);
     console.error(
       chalk.yellow(
         "\n Fix checklist:\n" +
-          "  1. Atlas → Network Access → add your current IP (or 0.0.0.0/0 for local/dev)\n" +
+          "  1. Atlas → Network Access → allow only the trusted client IPs\n" +
           "  2. Atlas → Database → confirm the cluster is not PAUSED\n" +
           "  3. Set DATABASEURL in Backend/.env or the workspace-root .env\n" +
           "  4. Prefer mongodb+srv://... from the Atlas UI Connect button\n" +
           "  5. Restart the backend after fixing\n"
       )
     );
-    throw error;
+    throw new Error("MongoDB connection failed. Check DATABASEURL and database network access.");
   }
 }
