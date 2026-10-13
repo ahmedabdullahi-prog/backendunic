@@ -11,8 +11,27 @@
 // service assumes they exist on PATH.
 
 import Docker from "dockerode";
+import { AppError } from "../utils/AppError.js";
 
 import { resolvedImage } from "./DockerService.js";
+
+export function createDockerClient(options = {}) {
+  if (options.docker) return options.docker;
+  if (process.env.DOCKER_HOST) {
+    try {
+      const url = new URL(process.env.DOCKER_HOST.replace(/^tcp:/i, "http:"));
+      return new Docker({
+        host: url.hostname,
+        port: Number(url.port) || 2375,
+        protocol: url.protocol.replace(":", ""),
+      });
+    } catch {
+      return new Docker();
+    }
+  }
+  const socketPath = process.env.DOCKER_SOCKET_PATH || "/var/run/docker.sock";
+  return new Docker({ socketPath });
+}
 
 export const SANDBOX_IMAGE = "exam-sandbox:latest";
 export const TIMEOUT_MS = Number(process.env.CODE_RUNNER_TIMEOUT_MS || 10_000);
@@ -80,7 +99,16 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
     return { ok: false, output: "Input exceeds the maximum allowed length.", exitCode: -1, executionTime: 0 };
   }
 
-  const docker = options.docker || new Docker({ socketPath: process.env.DOCKER_SOCKET_PATH || "/var/run/docker.sock" });
+  if (
+    process.env.ENABLE_DOCKER_SANDBOX === "false" &&
+    !options.docker &&
+    !process.env.DOCKER_HOST &&
+    !process.env.DOCKER_SOCKET_PATH
+  ) {
+    throw new AppError("Code execution runner is disabled in this environment.", 503);
+  }
+
+  const docker = createDockerClient(options);
   const image = options.image || resolvedImage;
   const runDir = "/tmp/run";
   // Base64-encode the student's code so we never have to worry about
@@ -100,31 +128,44 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
     stdinSetup +
     `(${runWithStdin}) 2>&1`;
 
-  const container = await docker.createContainer({
-    Image: image,
-    Cmd: ["bash", "-c", script],
-    Tty: false, // keep stdout/stderr multiplexed so we can demux both streams below
-    User: "1000:1000",
-    HostConfig: {
-      Memory: 256 * 1024 * 1024,
-      MemorySwap: 256 * 1024 * 1024,
-      NanoCpus: 1_000_000_000,
-      NetworkMode: "none",
-      PidsLimit: 64,
-      ReadonlyRootfs: true,
-      CapDrop: ["ALL"],
-      SecurityOpt: ["no-new-privileges:true"],
-      Tmpfs: {
-        "/tmp": "rw,nosuid,nodev,exec,size=64m,uid=1000,gid=1000",
+  let container;
+  try {
+    container = await docker.createContainer({
+      Image: image,
+      Cmd: ["bash", "-c", script],
+      Tty: false, // keep stdout/stderr multiplexed so we can demux both streams below
+      User: "1000:1000",
+      HostConfig: {
+        Memory: 256 * 1024 * 1024,
+        MemorySwap: 256 * 1024 * 1024,
+        NanoCpus: 1_000_000_000,
+        NetworkMode: "none",
+        PidsLimit: 64,
+        ReadonlyRootfs: true,
+        CapDrop: ["ALL"],
+        SecurityOpt: ["no-new-privileges:true"],
+        Tmpfs: {
+          "/tmp": "rw,nosuid,nodev,exec,size=64m,uid=1000,gid=1000",
+        },
+        LogConfig: {
+          Type: "json-file",
+          Config: { "max-size": "256k", "max-file": "1" },
+        },
+        AutoRemove: false,
       },
-      LogConfig: {
-        Type: "json-file",
-        Config: { "max-size": "256k", "max-file": "1" },
-      },
-      AutoRemove: false,
-    },
-    WorkingDir: runDir,
-  });
+      WorkingDir: runDir,
+    });
+  } catch (err) {
+    if (
+      err.code === "ENOENT" ||
+      err.code === "ECONNREFUSED" ||
+      err.code === "EACCES" ||
+      (err.message && (err.message.includes("connect ENOENT") || err.message.includes("connect ECONNREFUSED") || err.message.includes("connect EACCES")))
+    ) {
+      throw new AppError("Code execution runner is unavailable (Docker daemon not connected).", 503);
+    }
+    throw err;
+  }
 
   let output = "";
   let timedOut = false;
@@ -132,20 +173,33 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
   const startTime = Date.now();
 
   try {
-    await container.start();
+    try {
+      await container.start();
+    } catch (startErr) {
+      if (
+        startErr.code === "ENOENT" ||
+        startErr.code === "ECONNREFUSED" ||
+        startErr.code === "EACCES" ||
+        (startErr.message && (startErr.message.includes("connect ENOENT") || startErr.message.includes("connect ECONNREFUSED") || startErr.message.includes("connect EACCES")))
+      ) {
+        throw new AppError("Code execution runner is unavailable (Docker daemon not connected).", 503);
+      }
+      throw startErr;
+    }
 
+    const timeoutMs = options.timeoutMs ?? Number(process.env.CODE_RUNNER_TIMEOUT_MS || TIMEOUT_MS);
     let timer;
     const waitPromise = container.wait();
     const timeoutPromise = new Promise((_, reject) => {
       timer = setTimeout(() => {
         timedOut = true;
         reject(new Error("timeout"));
-      }, TIMEOUT_MS);
+      }, timeoutMs);
     });
 
     try {
       const waitResult = await Promise.race([waitPromise, timeoutPromise]);
-      exitCode = waitResult.StatusCode || 0;
+      exitCode = waitResult?.StatusCode ?? 0;
     } catch (error) {
       if (!timedOut) throw error;
       try {
@@ -160,10 +214,12 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
     const logBuffer = await container.logs({ stdout: true, stderr: true, follow: false });
     output = demuxLogs(logBuffer);
   } finally {
-    try {
-      await container.remove({ force: true });
-    } catch {
-      /* best effort cleanup */
+    if (container) {
+      try {
+        await container.remove({ force: true });
+      } catch {
+        /* best effort cleanup */
+      }
     }
   }
 

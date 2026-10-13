@@ -30,6 +30,8 @@ import mongoose from "mongoose";
 import { DateTime } from "luxon";
 import { createCorsOptions, resolveAllowedOrigins } from "./utils/corsConfig.js";
 
+import { livenessHandler, readinessHandler } from "./routes/healthRoutes.js";
+
 const app = express();
 const isProductionDeployment =
   process.env.NODE_ENV === "production" ||
@@ -42,10 +44,9 @@ const httpServer = createServer(app);
 
 const allowedOrigins = resolveAllowedOrigins();
 
-dns.setServers([
-  "8.8.8.8",
-  "8.8.4.4"
-]);
+if (process.env.DNS_SERVERS) {
+  dns.setServers(process.env.DNS_SERVERS.split(",").map((s) => s.trim()));
+}
 // ── Security headers ──────────────────────────────────────────────────────────
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
@@ -98,25 +99,10 @@ app.use((req, res, next) => {
   next();
 });
 
-const healthResponse = (_req, res) => res.status(200).json({ success: true, status: "ok" });
-app.get(["/health", "/api/health", "/api/v1/health"], healthResponse);
+// ── Health probes (Lightweight Liveness & Dependency Readiness) ─────────────
+app.get(["/", "/health", "/healthz", "/live", "/api/health", "/api/v1/health"], livenessHandler);
+app.get(["/ready", "/readyz", "/health/ready", "/api/health/ready", "/api/v1/health/ready"], readinessHandler);
 
-// ── DB + cron ─────────────────────────────────────────────────────────────────
-await connectDB();
-try {
-  await Role.seedDefaults();
-} catch (err) {
-  console.error("Failed to seed default roles:", err.message);
-}
-startReservationCron();
-
-if (process.env.ENABLE_DOCKER_SANDBOX === "true" && !process.env.EXECUTION_SERVER_URL) {
-  await ensureSandboxImage();
-} else if (process.env.EXECUTION_SERVER_URL) {
-  console.log("Docker sandbox disabled on this backend; using remote execution server.");
-} else {
-  console.log("Docker sandbox disabled.");
-}
 // ── API routes ────────────────────────────────────────────────────────────────
 app.use("/api/v1", apiRoutes);
 app.use("/api", apiRoutes);
@@ -191,6 +177,11 @@ io.on("connection", (socket) => {
 });
 
 // ── HTTP server ───────────────────────────────────────────────────────────────
+// ── Error handlers (must be last among Express routes) ─────────────────────────
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+// ── HTTP server ───────────────────────────────────────────────────────────────
 httpServer.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
     console.error(`Port ${port} is already in use.`);
@@ -202,6 +193,31 @@ httpServer.on('error', (err) => {
 httpServer.listen(port, "0.0.0.0", () => {
   console.log(`Server is running on port ${port}`);
 });
+
+// ── Database + background services ───────────────────────────────────────────
+try {
+  await connectDB();
+  try {
+    await Role.seedDefaults();
+  } catch (err) {
+    console.error("Failed to seed default roles:", err.message);
+  }
+  startReservationCron();
+
+  if (process.env.ENABLE_DOCKER_SANDBOX === "true" && !process.env.EXECUTION_SERVER_URL) {
+    try {
+      await ensureSandboxImage();
+    } catch (dockerErr) {
+      console.warn("[DockerService] Sandbox image pre-warm skipped:", dockerErr.message);
+    }
+  } else if (process.env.EXECUTION_SERVER_URL) {
+    console.log("Docker sandbox disabled on this backend; using remote execution server.");
+  } else {
+    console.log("Docker sandbox disabled.");
+  }
+} catch (dbErr) {
+  console.error("Database initialization failed during startup:", dbErr.message);
+}
 
 const shutdown = async (signal) => {
   console.log(`Received ${signal}; shutting down gracefully.`);
@@ -217,9 +233,5 @@ const shutdown = async (signal) => {
 
 process.once("SIGINT", () => void shutdown("SIGINT"));
 process.once("SIGTERM", () => void shutdown("SIGTERM"));
-
-// ── Error handlers (must be last) ─────────────────────────────────────────────
-app.use(notFoundHandler);
-app.use(errorHandler);
 
 export { io };

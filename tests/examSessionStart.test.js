@@ -107,7 +107,7 @@ describe("ExamGuard session creation", () => {
           sessionEndsAt: expect.any(Date),
         }),
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, runValidators: true },
     );
     expect(result.data.submissionId).toBe("submission-1");
   });

@@ -69,12 +69,21 @@ export async function syncSingleExamStatus(examOrId) {
     return exam; // manual/terminal state — nothing to sync
   }
 
-  const [totalSubmissions, needsReviewCount] = await Promise.all([
-    Submission.countDocuments({ examId: exam._id }),
-    Submission.countDocuments({ examId: exam._id, needsReview: true }),
-  ]);
+  const now = new Date();
+  const until = new Date(exam.availableUntil);
 
-  const next = deriveExamStatus(exam, { totalSubmissions, needsReviewCount });
+  let totalSubmissions = 0;
+  let needsReviewCount = 0;
+
+  // Only query submission counts if exam window is closed and grading status must be resolved
+  if (now > until) {
+    [totalSubmissions, needsReviewCount] = await Promise.all([
+      Submission.countDocuments({ examId: exam._id }),
+      Submission.countDocuments({ examId: exam._id, needsReview: true }),
+    ]);
+  }
+
+  const next = deriveExamStatus(exam, { totalSubmissions, needsReviewCount }, now);
   if (next !== exam.status) {
     applyTransitionTimestamp(exam, next);
     exam.status = next;
@@ -94,17 +103,26 @@ export async function syncExamStatuses(exams) {
 
   if (candidateIds.length === 0) return exams;
 
-  const submissionCounts = await Submission.aggregate([
-    { $match: { examId: { $in: candidateIds } } },
-    {
-      $group: {
-        _id: "$examId",
-        total: { $sum: 1 },
-        needsReview: { $sum: { $cond: ["$needsReview", 1, 0] } },
+  const now = new Date();
+  // Only closed exams need submission counts to resolve expired / grading / graded
+  const closedCandidateIds = exams
+    .filter(e => (TIME_DERIVED_STATUSES.has(e.status) || GRADING_ELIGIBLE_STATUSES.has(e.status)) && now > new Date(e.availableUntil))
+    .map(e => e._id);
+
+  let countsByExamId = new Map();
+  if (closedCandidateIds.length > 0) {
+    const submissionCounts = await Submission.aggregate([
+      { $match: { examId: { $in: closedCandidateIds } } },
+      {
+        $group: {
+          _id: "$examId",
+          total: { $sum: 1 },
+          needsReview: { $sum: { $cond: ["$needsReview", 1, 0] } },
+        },
       },
-    },
-  ]);
-  const countsByExamId = new Map(submissionCounts.map(c => [String(c._id), c]));
+    ]);
+    countsByExamId = new Map(submissionCounts.map(c => [String(c._id), c]));
+  }
 
   const bulkOps = [];
   const now = new Date();

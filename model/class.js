@@ -78,4 +78,6 @@ const classSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+classSchema.index({ status: 1 });
+
 export default mongoose.model("Class", classSchema);

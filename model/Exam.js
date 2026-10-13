@@ -152,6 +152,11 @@ const examSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+examSchema.index({ classId: 1, status: 1 });
+examSchema.index({ classId: 1, availableFrom: 1 });
+examSchema.index({ teacherId: 1 });
+examSchema.index({ status: 1 });
+
 examSchema.statics.STATUSES = EXAM_STATUSES;
 
 export default mongoose.model("Exam", examSchema);

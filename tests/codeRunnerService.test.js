@@ -62,4 +62,55 @@ describe("code runner sandbox", () => {
     expect(result.ok).toBe(false);
     expect(docker.createContainer).not.toHaveBeenCalled();
   });
+
+  it("throws 503 AppError when Docker socket is missing or daemon is unreachable", async () => {
+    const enoentErr = new Error("connect ENOENT /var/run/docker.sock");
+    enoentErr.code = "ENOENT";
+    const docker = {
+      createContainer: vi.fn().mockRejectedValue(enoentErr),
+    };
+
+    await expect(runCode("python", "print(42)", "", { docker })).rejects.toMatchObject({
+      statusCode: 503,
+      message: expect.stringContaining("Docker daemon not connected"),
+    });
+  });
+
+  it("throws 503 AppError when ENABLE_DOCKER_SANDBOX is false and no docker client passed", async () => {
+    const originalEnv = process.env.ENABLE_DOCKER_SANDBOX;
+    process.env.ENABLE_DOCKER_SANDBOX = "false";
+    try {
+      await expect(runCode("python", "print(42)", "")).rejects.toMatchObject({
+        statusCode: 503,
+        message: expect.stringContaining("disabled"),
+      });
+    } finally {
+      process.env.ENABLE_DOCKER_SANDBOX = originalEnv;
+    }
+  });
+
+  it("handles container timeout safely and marks timedOut true", async () => {
+    const container = {
+      start: vi.fn().mockResolvedValue(undefined),
+      wait: vi.fn().mockImplementation(() => new Promise((resolve) => setTimeout(resolve, 500))),
+      logs: vi.fn().mockResolvedValue(encodeLog("partial output")),
+      kill: vi.fn().mockResolvedValue(undefined),
+      remove: vi.fn().mockResolvedValue(undefined),
+    };
+    const docker = {
+      createContainer: vi.fn().mockResolvedValue(container),
+    };
+
+    const originalTimeout = process.env.CODE_RUNNER_TIMEOUT_MS;
+    process.env.CODE_RUNNER_TIMEOUT_MS = "20";
+    try {
+      const result = await runCode("python", "while True: pass", "", { docker, timeoutMs: 20 });
+      expect(result.timedOut).toBe(true);
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain("[Execution timed out");
+      expect(container.remove).toHaveBeenCalledWith({ force: true });
+    } finally {
+      process.env.CODE_RUNNER_TIMEOUT_MS = originalTimeout;
+    }
+  });
 });

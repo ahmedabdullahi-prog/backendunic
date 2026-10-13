@@ -67,7 +67,7 @@ describe("finalizeExpiredSubmission", () => {
           submittedAt: expect.any(Date),
         }),
       },
-      { new: true, runValidators: true },
+      { returnDocument: "after", runValidators: true },
     );
   });
 

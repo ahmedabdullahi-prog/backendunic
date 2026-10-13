@@ -166,7 +166,7 @@ export const redeemExamGuardLaunchTicket = catchAsync(async (req, res) => {
       expiresAt: { $gt: now },
     },
     { $set: { usedAt: now } },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   );
 
   if (!launchRecord) {
