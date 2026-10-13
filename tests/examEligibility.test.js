@@ -27,8 +27,33 @@ const queryResult = (value) => ({
 describe("student exam eligibility", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    process.env.EXAM_CLASS_ENROLLMENT_REQUIRED = "true";
     studentFindOne.mockReturnValue(queryResult({ _id: "student-record-1" }));
     syncSingleExamStatus.mockResolvedValue(undefined);
+  });
+
+  it("disables roster enforcement by default unless explicitly enabled", async () => {
+    delete process.env.EXAM_CLASS_ENROLLMENT_REQUIRED;
+    studentFindOne.mockReturnValue(queryResult(null));
+    await expect(
+      assertStudentEnrolledInExam(
+        { _id: "user-1", role: "student", status: "active" },
+        { classId: { status: "active", students: [] } },
+      ),
+    ).resolves.toBeNull();
+    expect(studentFindOne).not.toHaveBeenCalled();
+  });
+
+  it("fails closed to roster enforcement for an unrecognized policy value", async () => {
+    process.env.EXAM_CLASS_ENROLLMENT_REQUIRED = "sometimes";
+    studentFindOne.mockReturnValue(queryResult(null));
+    await expect(
+      assertStudentEnrolledInExam(
+        { _id: "user-1", role: "student", status: "active" },
+        { classId: { status: "active", students: [] } },
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(studentFindOne).toHaveBeenCalled();
   });
 
   it("resolves the student record from the authenticated user link", async () => {
@@ -69,6 +94,37 @@ describe("student exam eligibility", () => {
     ).rejects.toMatchObject({ statusCode: 403 });
   });
 
+  it("bypasses only roster membership when enrollment enforcement is disabled", async () => {
+    const priorValue = process.env.EXAM_CLASS_ENROLLMENT_REQUIRED;
+    process.env.EXAM_CLASS_ENROLLMENT_REQUIRED = "false";
+    studentFindOne.mockReturnValue(queryResult(null));
+    try {
+      await expect(
+        assertStudentEnrolledInExam(
+          { _id: "user-1", role: "student", status: "active" },
+          { classId: { status: "active", students: [] } },
+        ),
+      ).resolves.toBeNull();
+
+      await expect(
+        assertStudentEnrolledInExam(
+          { _id: "user-1", role: "teacher", status: "active" },
+          { classId: { status: "active", students: [] } },
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+
+      await expect(
+        assertStudentEnrolledInExam(
+          { _id: "user-1", role: "student", status: "active" },
+          { classId: { status: "completed", students: [] } },
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(studentFindOne).not.toHaveBeenCalled();
+    } finally {
+      process.env.EXAM_CLASS_ENROLLMENT_REQUIRED = priorValue === "false" ? priorValue : "true";
+    }
+  });
+
   it("requires active class status when the class is loaded from storage", async () => {
     classFindById.mockReturnValue(queryResult({
       status: "completed",
@@ -80,6 +136,11 @@ describe("student exam eligibility", () => {
         { classId: "class-1" },
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
+  });
+
+  it("does not resolve an arbitrary student profile for an identity without links", async () => {
+    await expect(resolveStudentRecord({ role: "student" })).resolves.toBeNull();
+    expect(studentFindOne).not.toHaveBeenCalled();
   });
 
   it("rejects non-enterable exams and out-of-window times", async () => {

@@ -5,6 +5,11 @@ import { syncSingleExamStatus } from "./Examlifecycle.service.js";
 
 export const STUDENT_ENTERABLE_STATUSES = ["published", "scheduled", "active"];
 
+export function isExamClassEnrollmentRequired() {
+  const setting = process.env.EXAM_CLASS_ENROLLMENT_REQUIRED?.trim().toLowerCase();
+  return setting ? setting !== "false" : false;
+}
+
 export async function resolveStudentRecord(user) {
   if (!user) return null;
 
@@ -14,6 +19,7 @@ export async function resolveStudentRecord(user) {
   } else if (user._id) {
     filter.userId = user._id;
   }
+  if (!Object.keys(filter).length) return null;
 
   let student = await UniversityStudent.findOne(filter).select("_id").lean();
   if (!student && user._id) {
@@ -31,20 +37,17 @@ export async function assertStudentEnrolledInExam(user, exam) {
     throw new AppError("An active student account is required for this exam.", 403);
   }
 
-  const student = await resolveStudentRecord(user);
-  if (!student) {
-    throw new AppError("You are not enrolled in this exam's class.", 403);
-  }
-
   const examClass = exam?.classId?.students
     ? exam.classId
     : await Class.findById(exam?.classId).select("students status").lean();
+  if (!examClass || examClass.status !== "active") {
+    throw new AppError("This exam's class is not currently available.", 403);
+  }
 
-  if (
-    !examClass ||
-    examClass.status !== "active" ||
-    !(examClass.students || []).some((studentId) => String(studentId) === String(student._id))
-  ) {
+  if (!isExamClassEnrollmentRequired()) return null;
+
+  const student = await resolveStudentRecord(user);
+  if (!student || !(examClass.students || []).some((studentId) => String(studentId) === String(student._id))) {
     throw new AppError("You are not enrolled in this exam's class.", 403);
   }
 

@@ -8,6 +8,7 @@ const {
   submissionFindOne,
   resolveStudentRecord,
   assertStudentEnrolledInExam,
+  isExamClassEnrollmentRequired,
   syncExamStatuses,
   syncSingleExamStatus,
 } = vi.hoisted(() => ({
@@ -18,6 +19,7 @@ const {
   submissionFindOne: vi.fn(),
   resolveStudentRecord: vi.fn(),
   assertStudentEnrolledInExam: vi.fn(),
+  isExamClassEnrollmentRequired: vi.fn(),
   syncExamStatuses: vi.fn(),
   syncSingleExamStatus: vi.fn(),
 }));
@@ -32,6 +34,7 @@ vi.mock("../model/Submission.js", () => ({
 vi.mock("../services/examEligibility.service.js", () => ({
   resolveStudentRecord,
   assertStudentEnrolledInExam,
+  isExamClassEnrollmentRequired,
 }));
 vi.mock("../services/Examlifecycle.service.js", () => ({
   syncExamStatuses,
@@ -74,6 +77,7 @@ describe("student exam discovery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resolveStudentRecord.mockResolvedValue({ _id: "university-student-1" });
+    isExamClassEnrollmentRequired.mockReturnValue(true);
     classFind.mockReturnValue({
       select: () => ({ lean: async () => [{ _id: "class-1" }] }),
     });
@@ -119,6 +123,24 @@ describe("student exam discovery", () => {
     const result = await invoke(getStudentExams, { user: student });
     expect(result.body.data.exams).toEqual([]);
     expect(classFind).not.toHaveBeenCalled();
+  });
+
+  it("lists exams from active classes without requiring a roster link when enforcement is disabled", async () => {
+    isExamClassEnrollmentRequired.mockReturnValue(false);
+    classFind.mockReturnValue({
+      select: () => ({ lean: async () => [{ _id: "class-1" }, { _id: "class-2" }] }),
+    });
+
+    const result = await invoke(getStudentExams, { user: student });
+
+    expect(result.statusCode).toBe(200);
+    expect(resolveStudentRecord).not.toHaveBeenCalled();
+    expect(classFind).toHaveBeenCalledWith({ status: "active" });
+    expect(examFind).toHaveBeenCalledWith({
+      classId: { $in: ["class-1", "class-2"] },
+      status: { $ne: "draft" },
+    });
+    expect(result.body.data.exams[0].canStart).toBe(true);
   });
 
   it("rejects non-student accounts from exam discovery", async () => {
