@@ -132,6 +132,7 @@ describe("ExamGuard launch tickets", () => {
     expect(result.headers["Cache-Control"]).toBe("no-store");
     expect(result.body.data.ticket).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(result.body.data.exam.instructions).toBe("Read each question carefully.");
+    expect(issueQuery.select).toHaveBeenCalledWith("-questions");
     const stored = launchCreate.mock.calls[0][0];
     expect(stored.token).toMatch(/^[a-f\d]{64}$/);
     expect(stored.token).not.toBe(result.body.data.ticket);
