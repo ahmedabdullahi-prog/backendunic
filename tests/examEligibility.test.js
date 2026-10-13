@@ -1,81 +1,69 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { classFindById, studentFindOne, syncSingleExamStatus } = vi.hoisted(() => ({
+const { classFindById, syncSingleExamStatus } = vi.hoisted(() => ({
   classFindById: vi.fn(),
-  studentFindOne: vi.fn(),
   syncSingleExamStatus: vi.fn(),
 }));
 
 vi.mock("../model/class.js", () => ({ default: { findById: classFindById } }));
-vi.mock("../model/UniversityStudent.js", () => ({
-  default: { findOne: studentFindOne },
-}));
 vi.mock("../services/Examlifecycle.service.js", () => ({
   syncSingleExamStatus,
 }));
 
 const {
   assertExamCurrentlyEnterable,
-  assertStudentEnrolledInExam,
-  resolveStudentRecord,
+  assertStudentCanAccessExam,
 } = await import("../services/examEligibility.service.js");
 
 const queryResult = (value) => ({
   select: () => ({ lean: async () => value }),
 });
 
-describe("student exam eligibility", () => {
+describe("student exam access", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    studentFindOne.mockReturnValue(queryResult({ _id: "student-record-1" }));
     syncSingleExamStatus.mockResolvedValue(undefined);
   });
 
-  it("resolves the student record from the authenticated user link", async () => {
-    const student = await resolveStudentRecord({
-      _id: "user-1",
-      registryId: null,
-      registryModel: null,
-    });
-    expect(student._id).toBe("student-record-1");
-    expect(studentFindOne).toHaveBeenCalledWith({ userId: "user-1" });
+  it("allows an active student who is absent from the active class roster", async () => {
+    await expect(
+      assertStudentCanAccessExam(
+        { _id: "user-1", role: "student", status: "active" },
+        { classId: { status: "active", students: [] } },
+      ),
+    ).resolves.toBeUndefined();
+    expect(classFindById).not.toHaveBeenCalled();
   });
 
-  it("requires an active student enrolled in the active exam class", async () => {
+  it("continues to require an authenticated active student", async () => {
     await expect(
-      assertStudentEnrolledInExam(
-        { _id: "user-1", role: "student", status: "active" },
-        {
-          classId: {
-            status: "active",
-            students: ["student-record-1"],
-          },
-        },
-      ),
-    ).resolves.toEqual({ _id: "student-record-1" });
-
+      assertStudentCanAccessExam(null, { classId: { status: "active" } }),
+    ).rejects.toMatchObject({ statusCode: 403 });
     await expect(
-      assertStudentEnrolledInExam(
+      assertStudentCanAccessExam(
         { _id: "user-1", role: "teacher", status: "active" },
-        { classId: { status: "active", students: ["student-record-1"] } },
+        { classId: { status: "active" } },
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
-
     await expect(
-      assertStudentEnrolledInExam(
-        { _id: "user-1", role: "student", status: "active" },
-        { classId: { status: "active", students: ["another-student"] } },
+      assertStudentCanAccessExam(
+        { _id: "user-1", role: "student", status: "inactive" },
+        { classId: { status: "active" } },
       ),
     ).rejects.toMatchObject({ statusCode: 403 });
   });
 
-  it("requires active class status when the class is loaded from storage", async () => {
-    classFindById.mockReturnValue(queryResult({
-      status: "completed",
-      students: ["student-record-1"],
-    }));
+  it("continues to require an active exam class", async () => {
     await expect(
-      assertStudentEnrolledInExam(
+      assertStudentCanAccessExam(
+        { _id: "user-1", role: "student", status: "active" },
+        { classId: { status: "completed" } },
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+
+    classFindById.mockReturnValue(queryResult({ status: "completed" }));
+    await expect(
+      assertStudentCanAccessExam(
         { _id: "user-1", role: "student", status: "active" },
         { classId: "class-1" },
       ),

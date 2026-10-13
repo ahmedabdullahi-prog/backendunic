@@ -8,7 +8,7 @@ const {
   submissionFindOne,
   userFindById,
   assertExamCurrentlyEnterable,
-  assertStudentEnrolledInExam,
+  assertStudentCanAccessExam,
   createDesktopSession,
   setAuthCookies,
 } = vi.hoisted(() => ({
@@ -19,7 +19,7 @@ const {
   submissionFindOne: vi.fn(),
   userFindById: vi.fn(),
   assertExamCurrentlyEnterable: vi.fn(),
-  assertStudentEnrolledInExam: vi.fn(),
+  assertStudentCanAccessExam: vi.fn(),
   createDesktopSession: vi.fn(),
   setAuthCookies: vi.fn(),
 }));
@@ -36,7 +36,7 @@ vi.mock("../services/auth.service.js", () => ({
 }));
 vi.mock("../services/examEligibility.service.js", () => ({
   assertExamCurrentlyEnterable,
-  assertStudentEnrolledInExam,
+  assertStudentCanAccessExam,
 }));
 vi.mock("../utils/cookies.js", () => ({ setAuthCookies }));
 
@@ -52,7 +52,7 @@ const exam = {
   availableUntil: new Date("2030-01-01T00:00:00.000Z"),
   status: "active",
   security: { sebRequired: false },
-  classId: { students: ["university-student-1"], status: "active" },
+  classId: { students: [], status: "active" },
 };
 const storedTicket = {
   _id: "ticket-record-1",
@@ -112,7 +112,7 @@ describe("ExamGuard launch tickets", () => {
     launchCreate.mockResolvedValue({});
     auditCreate.mockResolvedValue({});
     assertExamCurrentlyEnterable.mockResolvedValue(undefined);
-    assertStudentEnrolledInExam.mockResolvedValue({ _id: "university-student-1" });
+    assertStudentCanAccessExam.mockResolvedValue(true);
     userFindById.mockResolvedValue(student);
     launchFindOneAndUpdate.mockResolvedValue(storedTicket);
     createDesktopSession.mockResolvedValue({
@@ -147,13 +147,13 @@ describe("ExamGuard launch tickets", () => {
     expect(stored.expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(60_000);
   });
 
-  it("rejects ineligible, unavailable, or SEB-required exams before ticket issuance", async () => {
-    assertStudentEnrolledInExam.mockRejectedValueOnce(new Error("not enrolled"));
-    await expect(
-      invoke(createExamGuardLaunchTicket, { req: issueRequest() }),
-    ).rejects.toThrow("not enrolled");
-    expect(launchCreate).not.toHaveBeenCalled();
+  it("issues tickets for otherwise eligible students absent from the class roster", async () => {
+    const result = await invoke(createExamGuardLaunchTicket, { req: issueRequest() });
+    expect(result.statusCode).toBe(201);
+    expect(launchCreate).toHaveBeenCalledOnce();
+  });
 
+  it("rejects unavailable or unsupported-security exams before ticket issuance", async () => {
     issueQuery.populate.mockResolvedValueOnce({
       ...exam,
       security: { browserLock: true },
@@ -163,7 +163,7 @@ describe("ExamGuard launch tickets", () => {
     ).rejects.toThrow(/managed browser lock/);
     expect(launchCreate).not.toHaveBeenCalled();
 
-    assertStudentEnrolledInExam.mockResolvedValue(undefined);
+    assertStudentCanAccessExam.mockResolvedValue(undefined);
     assertExamCurrentlyEnterable.mockRejectedValueOnce(new Error("out of window"));
     await expect(
       invoke(createExamGuardLaunchTicket, { req: issueRequest() }),
@@ -283,13 +283,13 @@ describe("ExamGuard launch tickets", () => {
     expect(createDesktopSession).not.toHaveBeenCalled();
   });
 
-  it("burns a claimed ticket if exam eligibility fails at redemption", async () => {
-    assertStudentEnrolledInExam.mockRejectedValueOnce(new Error("not enrolled now"));
-    await expect(
-      invoke(redeemExamGuardLaunchTicket, { req: redeemRequest("f".repeat(43)) }),
-    ).rejects.toThrow("not enrolled now");
-    expect(launchFindOneAndUpdate).toHaveBeenCalledOnce();
-    expect(createDesktopSession).not.toHaveBeenCalled();
+  it("redeems a single-use ticket and creates a session for a student absent from the roster", async () => {
+    const result = await invoke(redeemExamGuardLaunchTicket, {
+      req: redeemRequest("f".repeat(43)),
+    });
+    expect(result.statusCode).toBe(200);
+    expect(assertStudentCanAccessExam).toHaveBeenCalledWith(student, exam);
+    expect(createDesktopSession).toHaveBeenCalledOnce();
   });
 
   it("rejects a race loser when two redemptions compete for a ticket", async () => {

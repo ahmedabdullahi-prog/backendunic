@@ -1,6 +1,9 @@
 import Exam from "../model/Exam.js";
 import Submission from "../model/Submission.js";
-import { assertExamCurrentlyEnterable, assertStudentEnrolledInExam } from "../services/examEligibility.service.js";
+import {
+  assertExamCurrentlyEnterable,
+  assertStudentCanAccessExam,
+} from "../services/examEligibility.service.js";
 import { runCode, SUPPORTED_LANGUAGES } from "../services/CodeRunnerService.js";
 import { assertSebIfRequired } from "../utils/sebCheck.js";
 import { AppError } from "../utils/AppError.js";
@@ -19,7 +22,7 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
 
   const exam = await Exam.findById(examId)
     .select("+sebConfigKey")
-    .populate({ path: "classId", select: "students status" });
+    .populate({ path: "classId", select: "status" });
   if (!exam) throw new AppError("Exam not found.", 404);
   if (exam.security?.microphoneRequired) {
     throw new AppError("This exam requires microphone monitoring, which ExamGuard does not support yet.", 428);
@@ -30,7 +33,7 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
 
   assertSebIfRequired(exam, req);
   await assertExamCurrentlyEnterable(exam);
-  await assertStudentEnrolledInExam(req.user, exam);
+  await assertStudentCanAccessExam(req.user, exam);
 
   const submission = await Submission.findOne({ examId, studentId: req.user._id });
   if (!submission || submission.status !== "in-progress") {

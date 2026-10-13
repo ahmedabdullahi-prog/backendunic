@@ -10,7 +10,7 @@ import Class from "../model/class.js";
 import ExamLaunchToken from "../model/ExamLaunchToken.js";
 import {
   assertExamCurrentlyEnterable,
-  assertStudentEnrolledInExam,
+  assertStudentCanAccessExam,
 } from "../services/examEligibility.service.js";
 import { finalizeExpiredSubmission } from "../services/examDeadline.service.js";
 import { getStudentExamSessionStatus } from "../services/examSessionStatus.service.js";
@@ -748,7 +748,7 @@ export const validateExamToken = catchAsync(async (req, res) => {
 
   const exam = await Exam.findOne({ token: token.trim().toUpperCase() })
     .select("+sebConfigKey")
-    .populate("classId");
+    .populate({ path: "classId", select: "status" });
   if (!exam) {
     throw new AppError("Invalid exam token", 404);
   }
@@ -759,7 +759,7 @@ export const validateExamToken = catchAsync(async (req, res) => {
   // real deployment's env config, it silently turns off Safe Exam Browser
   // enforcement for every student with no signal that it happened.
   assertSebIfRequired(exam, req);
-  await assertStudentEnrolledInExam(req.user, exam);
+  await assertStudentCanAccessExam(req.user, exam);
 
   await syncSingleExamStatus(exam);
 
@@ -809,7 +809,9 @@ export const startExamSession = catchAsync(async (req, res) => {
     throw new AppError("Invalid exam id", 400);
   }
 
-  const exam = await Exam.findById(examId).select("+sebConfigKey").populate("classId");
+  const exam = await Exam.findById(examId)
+    .select("+sebConfigKey")
+    .populate({ path: "classId", select: "status" });
   // User schema uses `name` + `universityId` (not fullName/studentId).
   const User = (await import("../model/User.js")).default;
   const studentUser = await User.findById(studentId).select("name universityId email").lean();
@@ -819,7 +821,7 @@ export const startExamSession = catchAsync(async (req, res) => {
   // student can't verify the token in SEB, then hand the flow off to a
   // plain Chrome tab to actually start the session. No bypass flag.
   assertSebIfRequired(exam, req);
-  await assertStudentEnrolledInExam(req.user, exam);
+  await assertStudentCanAccessExam(req.user, exam);
 
   await syncSingleExamStatus(exam);
 
@@ -1212,14 +1214,14 @@ export const proctorHeartbeat = catchAsync(async (req, res) => {
 
   const exam = await Exam.findById(examId)
     .select("+sebConfigKey")
-    .populate({ path: "classId", select: "students status" });
+    .populate({ path: "classId", select: "status" });
   if (!exam) throw new AppError("Exam not found", 404);
   assertSebIfRequired(exam, req);
   if (!exam.security?.cameraRequired) {
     throw new AppError("Camera monitoring is not required for this exam.", 403);
   }
   await assertExamCurrentlyEnterable(exam);
-  await assertStudentEnrolledInExam(req.user, exam);
+  await assertStudentCanAccessExam(req.user, exam);
 
   const submission = await Submission.findOne({ examId, studentId, status: "in-progress" });
   if (!submission) throw new AppError("No active exam session", 404);

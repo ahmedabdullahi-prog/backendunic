@@ -2,7 +2,9 @@ import mongoose from "mongoose";
 import Class from "../model/class.js";
 import Exam from "../model/Exam.js";
 import Submission from "../model/Submission.js";
-import { assertStudentEnrolledInExam, resolveStudentRecord } from "../services/examEligibility.service.js";
+import {
+  assertStudentCanAccessExam,
+} from "../services/examEligibility.service.js";
 import { syncExamStatuses, syncSingleExamStatus } from "../services/Examlifecycle.service.js";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
@@ -91,12 +93,7 @@ async function findStudentExams(user) {
   if (!user || user.role !== "student" || user.status !== "active") {
     throw new AppError("An active student account is required to view exams.", 403);
   }
-  const student = await resolveStudentRecord(user);
-  if (!student) return [];
-  const classes = await Class.find({
-    students: student._id,
-    status: "active",
-  }).select("_id").lean();
+  const classes = await Class.find({ status: "active" }).select("_id").lean();
   if (classes.length === 0) return [];
 
   const exams = await Exam.find({
@@ -139,10 +136,10 @@ export const getStudentExamDetails = catchAsync(async (req, res) => {
 
   const exam = await Exam.findById(req.params.examId).populate(
     "classId",
-    "students status",
+    "status",
   );
   if (!exam) throw new AppError("Exam not found.", 404);
-  await assertStudentEnrolledInExam(req.user, exam);
+  await assertStudentCanAccessExam(req.user, exam);
   await syncSingleExamStatus(exam);
   if (!STUDENT_VISIBLE_EXAM_STATUSES.has(exam.status)) {
     throw new AppError("Exam not found.", 404);

@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 import Exam from "../model/Exam.js";
 import Submission from "../model/Submission.js";
-import { assertExamCurrentlyEnterable, assertStudentEnrolledInExam } from "./examEligibility.service.js";
+import { assertExamCurrentlyEnterable, assertStudentCanAccessExam } from "./examEligibility.service.js";
 import { finalizeExpiredSubmission } from "./examDeadline.service.js";
 import { assertSebIfRequired } from "../utils/sebCheck.js";
 import { AppError } from "../utils/AppError.js";
@@ -13,11 +13,11 @@ export async function getStudentExamSessionStatus({ examId, user, request, now =
 
   const exam = await Exam.findById(examId)
     .select("+sebConfigKey")
-    .populate("classId");
+    .populate({ path: "classId", select: "status" });
   if (!exam) throw new AppError("Exam not found.", 404);
 
   assertSebIfRequired(exam, request);
-  await assertStudentEnrolledInExam(user, exam);
+  await assertStudentCanAccessExam(user, exam);
 
   let submission = await Submission.findOne({ examId, studentId: user._id });
   if (!submission) {

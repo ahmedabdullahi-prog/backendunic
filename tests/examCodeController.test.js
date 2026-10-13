@@ -4,13 +4,13 @@ const {
   examFindById,
   submissionFindOne,
   assertExamCurrentlyEnterable,
-  assertStudentEnrolledInExam,
+  assertStudentCanAccessExam,
   runCode,
 } = vi.hoisted(() => ({
   examFindById: vi.fn(),
   submissionFindOne: vi.fn(),
   assertExamCurrentlyEnterable: vi.fn(),
-  assertStudentEnrolledInExam: vi.fn(),
+  assertStudentCanAccessExam: vi.fn(),
   runCode: vi.fn(),
 }));
 
@@ -18,7 +18,7 @@ vi.mock("../model/Exam.js", () => ({ default: { findById: examFindById } }));
 vi.mock("../model/Submission.js", () => ({ default: { findOne: submissionFindOne } }));
 vi.mock("../services/examEligibility.service.js", () => ({
   assertExamCurrentlyEnterable,
-  assertStudentEnrolledInExam,
+  assertStudentCanAccessExam,
 }));
 vi.mock("../services/CodeRunnerService.js", () => ({
   runCode,
@@ -70,7 +70,7 @@ describe("ExamGuard code execution authorization", () => {
       sessionEndsAt: new Date(Date.now() + 60_000),
     });
     assertExamCurrentlyEnterable.mockResolvedValue(undefined);
-    assertStudentEnrolledInExam.mockResolvedValue(undefined);
+    assertStudentCanAccessExam.mockResolvedValue(undefined);
     runCode.mockResolvedValue({
       ok: true,
       output: "42",
@@ -121,11 +121,12 @@ describe("ExamGuard code execution authorization", () => {
     expect(runCode).not.toHaveBeenCalled();
   });
 
-  it("rechecks exam availability and enrollment for every run", async () => {
+  it("rechecks exam availability for every run without a roster requirement", async () => {
     assertExamCurrentlyEnterable.mockRejectedValueOnce(new Error("unavailable"));
     await expect(invoke(request())).rejects.toThrow("unavailable");
-    assertStudentEnrolledInExam.mockRejectedValueOnce(new Error("not enrolled"));
-    await expect(invoke(request())).rejects.toThrow("not enrolled");
-    expect(runCode).not.toHaveBeenCalled();
+    const result = await invoke(request());
+    expect(result.statusCode).toBe(200);
+    expect(assertStudentCanAccessExam).toHaveBeenCalledWith(request().user, exam);
+    expect(runCode).toHaveBeenCalledOnce();
   });
 });
