@@ -1,6 +1,7 @@
 // backend/routes/examRoutes.js
 import express from "express";
 import { protect } from "../middleware/AuthMiddleware.js";
+import { requireExamGuard } from "../middleware/RequireExamGuard.js";
 import { protectTeacher } from "../middleware/ProtectTeacher.js";
 import gradingRoutes from "./gradingRoutes.js";
 import {
@@ -89,24 +90,26 @@ router.post(
   createExamGuardLaunchTicket,
 );
 router.post("/student/:examId/launch-token", protect, createExamLaunchToken); // <-- also missing
-router.get("/student/:examId/start", protect, startExamSession);
+router.get("/student/:examId/start", protect, requireExamGuard, startExamSession);
 router.post(
   "/student/:examId/questions/:questionId/run",
   protect,
+  requireExamGuard,
   examCodeRunLimiter,
   runStudentExamCode,
 );
-router.get("/student/:examId/session-status", protect, getExamSessionStatus);
-router.post("/student/:examId/submit", protect, submitExam);
-router.post("/student/:examId/log-cheating", protect, logCheating);
-router.post("/student/:examId/autosave", protect, autosaveExam);
+router.get("/student/:examId/session-status", protect, requireExamGuard, getExamSessionStatus);
+router.post("/student/:examId/submit", protect, requireExamGuard, submitExam);
+router.post("/student/:examId/log-cheating", protect, requireExamGuard, logCheating);
+router.post("/student/:examId/autosave", protect, requireExamGuard, autosaveExam);
 router.post(
   "/student/:examId/proctor-heartbeat",
   protect,
+  requireExamGuard,
   examProctorHeartbeatLimiter,
   proctorHeartbeat,
 );
-router.post("/student/:examId/record-fault", protect, recordExamFault);
-router.get("/student/:examId/fault-status", protect, getFaultStatus);
+router.post("/student/:examId/record-fault", protect, requireExamGuard, recordExamFault);
+router.get("/student/:examId/fault-status", protect, requireExamGuard, getFaultStatus);
 
 export default router;

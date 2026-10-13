@@ -130,6 +130,29 @@ describe("existing exam proctor heartbeat", () => {
     expect(submissionSave).toHaveBeenCalledOnce();
   });
 
+  it("stores microphone status without accepting or persisting audio data", async () => {
+    const microphoneExam = {
+      ...exam,
+      security: { cameraRequired: false, microphoneRequired: true, sebRequired: false },
+    };
+    examFindById.mockReturnValueOnce({
+      select: vi.fn().mockReturnThis(),
+      populate: vi.fn().mockResolvedValue(microphoneExam),
+    });
+
+    const result = await invoke(request({
+      body: { microphoneOk: true },
+    }));
+    expect(result.statusCode).toBe(200);
+    expect(submission.proctoring.microphoneOk).toBe(true);
+    expect(submission.proctoring.lastSnapshot).toBeUndefined();
+    expect(submissionSave).toHaveBeenCalledOnce();
+
+    await expect(invoke(request({
+      body: { microphoneOk: true, audio: "data:audio/webm;base64,..." },
+    }))).rejects.toMatchObject({ statusCode: 400 });
+  });
+
   it("rejects invalid media payloads and exams without camera monitoring", async () => {
     await expect(invoke(request({
       body: { cameraOk: true, snapshot: "data:image/svg+xml;base64,PHN2Zz4=" },
