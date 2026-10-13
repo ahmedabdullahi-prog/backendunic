@@ -29,12 +29,6 @@ const failClosedForUnsupportedSecurity = (exam) => {
   if (exam.security?.sebRequired) {
     throw new AppError("This exam must be opened using Safe Exam Browser.", 428);
   }
-  if (exam.security?.microphoneRequired) {
-    throw new AppError(
-      "This exam requires microphone monitoring, which ExamGuard does not support yet.",
-      428,
-    );
-  }
   if (exam.security?.browserLock) {
     throw new AppError(
       "This exam requires a managed browser lock, which is not available in ExamGuard.",

@@ -44,6 +44,7 @@ export const protect = catchAsync(async (req, res, next) => {
     }
 
     req.user = user;
+    req.authClient = decoded.clientType === "examguard" ? "examguard" : "web";
 
     next();
 });

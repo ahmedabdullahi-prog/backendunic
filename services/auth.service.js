@@ -157,7 +157,9 @@ export const authService = {
     const deviceEntry = this._buildDeviceEntry(device);
     if (deviceEntry) this._recordDevice(user, deviceEntry);
 
-    const { accessToken, refreshToken } = this._issueTokens(user);
+    const { accessToken, refreshToken } = this._issueTokens(user, {
+      clientType: "examguard",
+    });
     await this._saveRefreshTokenDoc({
       userId: user._id,
       rawRefreshToken: refreshToken,
@@ -385,7 +387,9 @@ export const authService = {
 
         // Issue a fresh access token; keep the current refresh cookie if still valid,
         // otherwise mint a new refresh token in the same family.
-        const { accessToken, refreshToken: newRefreshToken } = this._issueTokens(user);
+        const { accessToken, refreshToken: newRefreshToken } = this._issueTokens(user, {
+          clientType: decoded.clientType,
+        });
         if (!latest) {
           await this._saveRefreshTokenDoc({
             userId: user._id,
@@ -430,7 +434,9 @@ export const authService = {
       throw new AppError("User account disabled or not found.", 401);
     }
 
-    const { accessToken, refreshToken: newRefreshToken } = this._issueTokens(user);
+    const { accessToken, refreshToken: newRefreshToken } = this._issueTokens(user, {
+      clientType: decoded.clientType,
+    });
     await this._saveRefreshTokenDoc({
       userId: user._id,
       rawRefreshToken: newRefreshToken,
@@ -507,10 +513,18 @@ export const authService = {
     }
   },
 
-  _issueTokens(user) {
+  _issueTokens(user, { clientType } = {}) {
     const userId = user._id ? user._id.toString() : user.id;
-    const accessToken = tokenService.generateAccessToken({ id: userId, role: user.role });
-    const refreshToken = tokenService.generateRefreshToken({ id: userId });
+    const claims = clientType === "examguard" ? { clientType } : {};
+    const accessToken = tokenService.generateAccessToken({
+      id: userId,
+      role: user.role,
+      ...claims,
+    });
+    const refreshToken = tokenService.generateRefreshToken({
+      id: userId,
+      ...claims,
+    });
     return { accessToken, refreshToken };
   },
 

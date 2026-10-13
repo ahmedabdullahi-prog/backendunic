@@ -96,6 +96,7 @@ const submissionSchema = new mongoose.Schema(
     // ── Practical camera proctoring (snapshots for lecturer review) ───────────
     proctoring: {
       cameraOk:       { type: Boolean, default: false },
+      microphoneOk:   { type: Boolean, default: false },
       lastHeartbeat:  { type: Date, default: null },
       lastSnapshot:   { type: String, default: null }, // data URL (latest only)
       snapshotAt:     { type: Date, default: null },

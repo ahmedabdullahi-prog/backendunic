@@ -7,7 +7,6 @@ import Submission from "../model/Submission.js";
 import { autoGradeSubmission } from "../services/grading.service.js";
 import { syncExamStatuses, syncSingleExamStatus, recheckGradingCompletion } from "../services/Examlifecycle.service.js";
 import Class from "../model/class.js";
-import ExamLaunchToken from "../model/ExamLaunchToken.js";
 import {
   assertExamCurrentlyEnterable,
   assertStudentCanAccessExam,
@@ -27,12 +26,6 @@ const getFrontendUrl = (req) => {
     return "http://localhost:5173";
   }
   return process.env.NODE_ENV === "production" ? "https://www.unicores.tech" : `${req.protocol}://${req.get("host")}`;
-};
-
-const getBackendUrl = (req) => {
-  if (process.env.BACKEND_URL) return process.env.BACKEND_URL.replace(/\/$/, "");
-  const host = req.get("host") || "";
-  return `${req.protocol}://${host}`;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -255,174 +248,18 @@ export const downloadSebConfig = catchAsync(async (req, res) => {
   res.send(plist);
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Public SEB launch config — fetched by Safe Exam Browser ITSELF, not by the
-// student's normal browser session. This is what makes the "one click,
-// smooth experience" flow work:
-//
-//   Student clicks "Start Secure Exam"
-//     -> frontend builds a sebs://<host>/api/exams/student/seb-launch?token=X
-//        deep link and navigates to it
-//     -> the OS hands off to the installed SEB app
-//     -> SEB itself converts that back to https:// and fetches THIS route
-//        to get the lockdown config + startURL
-//     -> SEB opens startURL (the student portal) inside itself
-//
-// Because the request comes from the SEB *application process*, not the
-// student's authenticated browser tab, it does NOT carry the student's JWT
-// or session cookie -- so this route intentionally has NO `protect`
-// middleware and does NOT check per-student enrollment. It only checks
-// exam-level facts (does this token exist, does it require SEB, is the
-// exam currently in an enterable time window). Real per-student
-// authorization (login + enrollment + one-attempt checks) still happens
-// exactly as before, inside SEB, once the student reaches the portal page
-// and validates their token / logs in -- nothing downstream of that is
-// weakened by this route existing.
-//
-// What this route deliberately does NOT expose: exam content, questions,
-// answers, or student data -- only a startURL and generic lockdown flags.
-// ─────────────────────────────────────────────────────────────────────────────
+// The legacy SEB route used to hand students from the browser into an exam
+// page. Exam sessions are now available only through ExamGuard-bound auth.
 export const getStudentSebLaunchConfig = catchAsync(async (req, res) => {
-  const { launchToken, token } = req.query;
-
-  if (launchToken) {
-    const launchRecord = await ExamLaunchToken.findOne({ token: launchToken }).populate({
-      path: "examId",
-      select: "+sebConfigKey title token status availableFrom availableUntil security",
-    });
-    if (!launchRecord || launchRecord.usedAt || launchRecord.expiresAt < new Date()) {
-      throw new AppError("Invalid or expired launch token", 404);
-    }
-
-    const exam = launchRecord.examId;
-    if (!exam?.security?.sebRequired) {
-      throw new AppError("This exam does not require Safe Exam Browser.", 400);
-    }
-
-    await syncSingleExamStatus(exam);
-    if (!STUDENT_ENTERABLE_STATUSES.includes(exam.status)) {
-      throw new AppError("This exam is not currently available", 403);
-    }
-    const now = new Date();
-    if (now < new Date(exam.availableFrom) || now > new Date(exam.availableUntil)) {
-      throw new AppError("This exam is not currently open", 403);
-    }
-
-    if (process.env.DEBUG_SEB === "1") {
-      try {
-        console.log("[SEB_LAUNCH] incoming launchToken", {
-          launchToken,
-          examId: exam._id?.toString(),
-          status: exam.status,
-          availableFrom: exam.availableFrom,
-          availableUntil: exam.availableUntil,
-          url: `${req.protocol}://${req.get("host")}${req.originalUrl}`,
-          headers: Object.keys(req.headers).filter(k => /host|user-agent|x-safeexam/i.test(k))
-        });
-      } catch (e) { }
-    }
-
-    const backendUrl = getBackendUrl(req);
-    const startUrl = `${backendUrl}/api/v1/exams/session/${launchToken}`;
-    const plist = buildSebPlist(exam, startUrl);
-
-    res.setHeader("Content-Type", "application/x-safeexambrowser-config");
-    res.setHeader("Content-Disposition", `attachment; filename="${exam.token}.seb"`);
-    return res.send(plist);
-  }
-
-  if (!token?.trim()) {
-    throw new AppError("Token is required", 400);
-  }
-
-  const exam = await Exam.findOne({ token: token.trim().toUpperCase() }).select("+sebConfigKey");
-  if (!exam) {
-    throw new AppError("Invalid exam token", 404);
-  }
-  if (process.env.DEBUG_SEB === "1") {
-    try {
-      console.log("[SEB_LAUNCH] incoming", {
-        token: token.trim().toUpperCase(),
-        examId: exam._id?.toString(),
-        status: exam.status,
-        availableFrom: exam.availableFrom,
-        availableUntil: exam.availableUntil,
-        url: `${req.protocol}://${req.get("host")}${req.originalUrl}`,
-        headers: Object.keys(req.headers).filter(k => /host|user-agent|x-safeexam/i.test(k))
-      });
-    } catch (e) { }
-  }
-  if (!exam.security?.sebRequired) {
-    throw new AppError("This exam does not require Safe Exam Browser.", 400);
-  }
-
-  await syncSingleExamStatus(exam);
-  if (!STUDENT_ENTERABLE_STATUSES.includes(exam.status)) {
-    throw new AppError("This exam is not currently available", 403);
-  }
-  const now = new Date();
-  if (now < new Date(exam.availableFrom) || now > new Date(exam.availableUntil)) {
-    throw new AppError("This exam is not currently open", 403);
-  }
-
-  const frontendUrl = getFrontendUrl(req);
-  const startUrl = `${frontendUrl}/exam-portal?token=${exam.token}&autostart=1`;
-  const plist = buildSebPlist(exam, startUrl);
-
-  res.setHeader("Content-Type", "application/x-safeexambrowser-config");
-  res.setHeader("Content-Disposition", `attachment; filename="${exam.token}.seb"`);
-  res.send(plist);
+  throw new AppError("Safe Exam Browser launch is disabled. Open exams with UniCORE ExamGuard.", 410);
 });
-
-
 
 export const createExamLaunchToken = catchAsync(async (req, res) => {
-  const { examId } = req.params;
-  const studentId = req.user._id;
-
-  const exam = await Exam.findById(examId);
-  if (!exam) throw new AppError("Exam not found", 404);
-  if (!exam.security?.sebRequired) {
-    throw new AppError("This exam does not require Safe Exam Browser", 400);
-  }
-
-  const token = crypto.randomBytes(24).toString("hex");
-  await ExamLaunchToken.create({
-    token,
-    purpose: "seb",
-    examId,
-    studentId,
-    expiresAt: new Date(Date.now() + 2 * 60 * 1000),
-  });
-
-  res.status(200).json({ status: "success", data: { launchToken: token } });
+  throw new AppError("Safe Exam Browser launch is disabled. Open exams with UniCORE ExamGuard.", 410);
 });
 
-const SESSION_COOKIE_OPTS = {
-  httpOnly: true,
-  sameSite: "lax",
-  secure: process.env.NODE_ENV === "production",
-  maxAge: 6 * 60 * 60 * 1000,
-};
-
 export const consumeExamLaunchToken = catchAsync(async (req, res) => {
-  const { launchToken } = req.params;
-
-  const record = await ExamLaunchToken.findOne({ token: launchToken });
-  if (!record || record.usedAt || record.expiresAt < new Date()) {
-    return res
-      .status(410)
-      .send("This exam launch link has expired. Go back to the exam portal and click 'Start Secure Exam' again.");
-  }
-
-  record.usedAt = new Date();
-  await record.save();
-
-  const jwtToken = jwt.sign({ id: record.studentId }, process.env.JWT_SECRET, { expiresIn: "6h" });
-  res.cookie("token", jwtToken, SESSION_COOKIE_OPTS); // match your login controller's cookie name exactly
-
-  const frontendUrl = getFrontendUrl(req);
-  res.redirect(`${frontendUrl}/exam-session/${record.examId}?autostart=1&fromSeb=1`);
+  throw new AppError("Safe Exam Browser launch is disabled. Open exams with UniCORE ExamGuard.", 410);
 });
 // ─────────────────────────────────────────────────────────────────────────────
 // Image upload — shared by Coding Lab, Design Lab, and Terminal Lab question
@@ -852,22 +689,43 @@ export const startExamSession = catchAsync(async (req, res) => {
   }
 
   if (!submission) {
-    // TIMER INTEGRITY: the per-student deadline is computed ONCE, server-side,
-    // at first start:
-    //
-    //   studentDeadline = min(studentStart + timeLimit, availableUntil)
-    //
     const startedAt = new Date();
     const timeLimitEnd = new Date(startedAt.getTime() + exam.timeLimit * 60 * 1000);
     const sessionEndsAt = new Date(Math.min(timeLimitEnd.getTime(), new Date(exam.availableUntil).getTime()));
-
-    submission = await Submission.create({
-      examId,
-      studentId,
-      status: "in-progress",
-      startedAt,
-      sessionEndsAt,
-    });
+    const sessionFilter = { examId, studentId };
+    try {
+      submission = await Submission.findOneAndUpdate(
+        sessionFilter,
+        {
+          $setOnInsert: {
+            examId,
+            studentId,
+            status: "in-progress",
+            startedAt,
+            sessionEndsAt,
+          },
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
+      );
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      submission = await Submission.findOne(sessionFilter);
+    }
+    if (!submission) {
+      throw new AppError("The exam session could not be created or recovered.", 503);
+    }
+    if (submission.status !== "in-progress") {
+      throw new AppError("You have already submitted this exam", 403);
+    }
+    if (submission.sessionEndsAt && submission.sessionEndsAt <= new Date()) {
+      await finalizeExpiredSubmission({
+        exam,
+        submissionId: submission._id,
+        examId,
+        studentId,
+      });
+      throw new AppError("This exam attempt has expired.", 410);
+    }
   }
 
   const shuffle = arr => {
@@ -1188,37 +1046,51 @@ export const autosaveExam = catchAsync(async (req, res) => {
     data: { answerRevision: saved.answerRevision || clientRevision || 0 },
   });
 });
-// ─── Practical camera heartbeat (not ML face AI) ─────────────────────────────
-// Student sends cameraOk + optional JPEG data-URL snapshot periodically.
-// Teacher live monitor polls these fields — flags missing camera for review.
+// Device heartbeats report status only; only camera snapshots are retained.
 export const proctorHeartbeat = catchAsync(async (req, res) => {
   const { examId } = req.params;
   const studentId = req.user._id;
   const input = req.body || {};
+  const isRecord = typeof input === "object" && !Array.isArray(input);
+  const hasCameraStatus = isRecord && Object.hasOwn(input, "cameraOk");
+  const hasMicrophoneStatus = isRecord && Object.hasOwn(input, "microphoneOk");
   if (
-    !input ||
-    typeof input !== "object" ||
-    Array.isArray(input) ||
-    Object.keys(input).some((key) => !["cameraOk", "snapshot", "note"].includes(key)) ||
-    typeof input.cameraOk !== "boolean" ||
+    !isRecord ||
+    Object.keys(input).some((key) => !["cameraOk", "microphoneOk", "snapshot", "note"].includes(key)) ||
+    (!hasCameraStatus && !hasMicrophoneStatus) ||
+    (hasCameraStatus && typeof input.cameraOk !== "boolean") ||
+    (hasMicrophoneStatus && typeof input.microphoneOk !== "boolean") ||
     (input.snapshot !== undefined &&
       (typeof input.snapshot !== "string" ||
         input.snapshot.length > 380_000 ||
         !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/i.test(input.snapshot))) ||
     (input.note !== undefined &&
-      !["camera_lost", "camera_denied", "camera_unavailable"].includes(input.note))
+      ![
+        "camera_lost",
+        "camera_denied",
+        "camera_unavailable",
+        "microphone_lost",
+        "microphone_denied",
+        "microphone_unavailable",
+      ].includes(input.note))
   ) {
-    throw new AppError("Camera status update is invalid.", 400);
+    throw new AppError("Proctoring device status update is invalid.", 400);
   }
-  const { cameraOk, snapshot, note } = input;
+  const { cameraOk, microphoneOk, snapshot, note } = input;
 
   const exam = await Exam.findById(examId)
     .select("+sebConfigKey")
     .populate({ path: "classId", select: "status" });
   if (!exam) throw new AppError("Exam not found", 404);
   assertSebIfRequired(exam, req);
-  if (!exam.security?.cameraRequired) {
-    throw new AppError("Camera monitoring is not required for this exam.", 403);
+  if (
+    (!exam.security?.cameraRequired && hasCameraStatus) ||
+    (!exam.security?.microphoneRequired && hasMicrophoneStatus) ||
+    (exam.security?.cameraRequired && !hasCameraStatus) ||
+    (exam.security?.microphoneRequired && !hasMicrophoneStatus) ||
+    (snapshot !== undefined && !exam.security?.cameraRequired)
+  ) {
+    throw new AppError("Proctoring device status does not match this exam's policy.", 403);
   }
   await assertExamCurrentlyEnterable(exam);
   await assertStudentCanAccessExam(req.user, exam);
@@ -1230,15 +1102,16 @@ export const proctorHeartbeat = catchAsync(async (req, res) => {
   }
 
   submission.proctoring = submission.proctoring || {};
-  submission.proctoring.cameraOk = cameraOk;
+  if (hasCameraStatus) submission.proctoring.cameraOk = cameraOk;
+  if (hasMicrophoneStatus) submission.proctoring.microphoneOk = microphoneOk;
   submission.proctoring.lastHeartbeat = new Date();
   if (typeof snapshot === "string") {
     submission.proctoring.lastSnapshot = snapshot;
     submission.proctoring.snapshotAt = new Date();
   }
-  if (!cameraOk) {
+  if ((hasCameraStatus && !cameraOk) || (hasMicrophoneStatus && !microphoneOk)) {
     submission.cheatingLogs.push({
-      action: note || "camera_lost",
+      action: note || (hasCameraStatus && !cameraOk ? "camera_lost" : "microphone_lost"),
       timestamp: new Date(),
     });
   }
@@ -1278,6 +1151,7 @@ export const getExamLiveMonitor = catchAsync(async (req, res) => {
       startedAt: s.startedAt,
       submittedAt: s.submittedAt,
       cameraOk: Boolean(s.proctoring?.cameraOk) && online,
+      microphoneOk: Boolean(s.proctoring?.microphoneOk) && online,
       online,
       lastHeartbeat: s.proctoring?.lastHeartbeat || null,
       snapshotAt: s.proctoring?.snapshotAt || null,
@@ -1290,12 +1164,23 @@ export const getExamLiveMonitor = catchAsync(async (req, res) => {
   res.status(200).json({
     status: "success",
     data: {
-      exam: { _id: exam._id, title: exam.title, status: exam.status, cameraRequired: !!exam.security?.cameraRequired },
+      exam: {
+        _id: exam._id,
+        title: exam.title,
+        status: exam.status,
+        cameraRequired: !!exam.security?.cameraRequired,
+        microphoneRequired: !!exam.security?.microphoneRequired,
+      },
       counts: {
         total: students.length,
         inProgress: students.filter((s) => s.status === "in-progress").length,
         online: students.filter((s) => s.online).length,
-        cameraMissing: students.filter((s) => s.status === "in-progress" && !s.cameraOk).length,
+        cameraMissing: exam.security?.cameraRequired
+          ? students.filter((s) => s.status === "in-progress" && !s.cameraOk).length
+          : 0,
+        microphoneMissing: exam.security?.microphoneRequired
+          ? students.filter((s) => s.status === "in-progress" && !s.microphoneOk).length
+          : 0,
       },
       students,
     },

@@ -1,0 +1,127 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const {
+  examFindById,
+  submissionFindOne,
+  submissionFindOneAndUpdate,
+  studentFindById,
+  assertStudentCanAccessExam,
+  syncSingleExamStatus,
+} = vi.hoisted(() => ({
+  examFindById: vi.fn(),
+  submissionFindOne: vi.fn(),
+  submissionFindOneAndUpdate: vi.fn(),
+  studentFindById: vi.fn(),
+  assertStudentCanAccessExam: vi.fn(),
+  syncSingleExamStatus: vi.fn(),
+}));
+
+vi.mock("../model/Exam.js", () => ({ default: { findById: examFindById } }));
+vi.mock("../model/Submission.js", () => ({
+  default: { findOne: submissionFindOne, findOneAndUpdate: submissionFindOneAndUpdate },
+}));
+vi.mock("../model/User.js", () => ({ default: { findById: studentFindById } }));
+vi.mock("../services/grading.service.js", () => ({ autoGradeSubmission: vi.fn() }));
+vi.mock("../services/Examlifecycle.service.js", () => ({
+  syncExamStatuses: vi.fn(),
+  syncSingleExamStatus,
+  recheckGradingCompletion: vi.fn(),
+}));
+vi.mock("../model/class.js", () => ({ default: { findById: vi.fn() } }));
+vi.mock("../model/ExamLaunchToken.js", () => ({
+  default: { findOne: vi.fn(), create: vi.fn() },
+}));
+vi.mock("../services/examEligibility.service.js", () => ({
+  assertExamCurrentlyEnterable: vi.fn(),
+  assertStudentCanAccessExam,
+}));
+vi.mock("../services/examDeadline.service.js", () => ({
+  finalizeExpiredSubmission: vi.fn(),
+}));
+vi.mock("../services/examSessionStatus.service.js", () => ({
+  getStudentExamSessionStatus: vi.fn(),
+}));
+vi.mock("../utils/Sebconfig.js", () => ({ buildSebPlist: vi.fn() }));
+
+const { startExamSession } = await import("../controller/ExamController.js");
+const examId = "507f1f77bcf86cd799439011";
+const studentId = "507f191e810c19729de860ea";
+const activeExam = {
+  _id: examId,
+  title: "Midterm",
+  status: "active",
+  availableFrom: new Date(Date.now() - 60_000),
+  availableUntil: new Date(Date.now() + 3_600_000),
+  timeLimit: 45,
+  questions: [{ _id: "question-1", type: "essay", question: "Explain." }],
+  security: { sebRequired: false, shuffleQuestions: false, shuffleAnswers: false },
+  classId: { status: "active" },
+};
+const activeSubmission = {
+  _id: "submission-1",
+  status: "in-progress",
+  sessionEndsAt: new Date(Date.now() + 2_700_000),
+  answers: [],
+};
+
+const invoke = () => new Promise((resolve, reject) => {
+  const response = {
+    status: () => response,
+    json: resolve,
+  };
+  startExamSession({
+    params: { examId },
+    user: { _id: studentId, role: "student", status: "active" },
+    headers: {},
+    get: () => "localhost",
+  }, response, reject);
+});
+
+describe("ExamGuard session creation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    examFindById.mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      populate: vi.fn().mockResolvedValue(activeExam),
+    });
+    studentFindById.mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue({ name: "Student", universityId: "U-1" }),
+    });
+    assertStudentCanAccessExam.mockResolvedValue(undefined);
+    syncSingleExamStatus.mockResolvedValue(undefined);
+    submissionFindOne.mockResolvedValue(null);
+    submissionFindOneAndUpdate.mockResolvedValue(activeSubmission);
+  });
+
+  it("creates the attempt atomically with a unique student/exam key", async () => {
+    const result = await invoke();
+    expect(submissionFindOneAndUpdate).toHaveBeenCalledWith(
+      { examId, studentId },
+      {
+        $setOnInsert: expect.objectContaining({
+          examId,
+          studentId,
+          status: "in-progress",
+          startedAt: expect.any(Date),
+          sessionEndsAt: expect.any(Date),
+        }),
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
+    );
+    expect(result.data.submissionId).toBe("submission-1");
+  });
+
+  it("recovers the existing attempt when creation hits the unique index", async () => {
+    submissionFindOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(activeSubmission);
+    submissionFindOneAndUpdate
+      .mockRejectedValueOnce(Object.assign(new Error("duplicate key"), { code: 11000 }));
+
+    const recovered = await invoke();
+    expect(recovered.data.submissionId).toBe("submission-1");
+    expect(submissionFindOneAndUpdate).toHaveBeenCalledOnce();
+    expect(submissionFindOne).toHaveBeenCalledTimes(2);
+  });
+});

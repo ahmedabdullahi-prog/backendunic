@@ -183,10 +183,13 @@ describe("ExamGuard launch tickets", () => {
       ...exam,
       security: { microphoneRequired: true },
     });
-    await expect(
-      invoke(createExamGuardLaunchTicket, { req: issueRequest() }),
-    ).rejects.toThrow(/microphone monitoring/);
-    expect(launchCreate).not.toHaveBeenCalled();
+    const microphoneLaunch = await invoke(
+      createExamGuardLaunchTicket,
+      { req: issueRequest() },
+    );
+    expect(microphoneLaunch.statusCode).toBe(201);
+    expect(microphoneLaunch.body.data.exam.security.microphoneRequired).toBe(true);
+    expect(launchCreate).toHaveBeenCalledOnce();
   });
 
   it("atomically redeems one ticket and never returns JWT values", async () => {
