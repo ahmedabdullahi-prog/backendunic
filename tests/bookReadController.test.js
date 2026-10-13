@@ -19,9 +19,17 @@ vi.mock("../utils/cloudinaryFiles.js", () => ({
 vi.mock("../socket/socketEmitter.js", () => ({
   socketEmitter: {},
 }));
-vi.mock("https", () => ({
-  get: mocks.get,
-}));
+vi.mock("https", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    default: {
+      ...actual.default,
+      get: mocks.get,
+    },
+    get: mocks.get,
+  };
+});
 
 const { default: Book } = await import("../model/Book.js");
 const { readEbook } = await import("../controller/BookController.js");
