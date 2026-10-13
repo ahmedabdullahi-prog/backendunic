@@ -77,7 +77,7 @@ const invoke = () => new Promise((resolve, reject) => {
   }, response, reject);
 });
 
-describe("ExamGuard session creation", () => {
+describe("browser exam session creation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     examFindById.mockReturnValue({

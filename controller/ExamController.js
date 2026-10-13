@@ -13,6 +13,8 @@ import {
 } from "../services/examEligibility.service.js";
 import { finalizeExpiredSubmission } from "../services/examDeadline.service.js";
 import { getStudentExamSessionStatus } from "../services/examSessionStatus.service.js";
+import { stopExamSessions } from "../services/DockerService.js";
+import { normalizeStudentExamAnswers } from "../services/examAnswerValidation.service.js";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
 import { assertSebIfRequired } from "../utils/sebCheck.js";
@@ -144,6 +146,18 @@ export const createExam = catchAsync(async (req, res) => {
         throw new AppError(`Question ${i + 1}: MCQ answer is required`, 400);
       }
     }
+    if (q.type === "multi_select") {
+      if (!q.options || q.options.length < 2 || q.options.some(o => !o || o.trim() === "")) {
+        throw new AppError(`Question ${i + 1}: Multi-select must have at least 2 non-empty options`, 400);
+      }
+      if (
+        !Array.isArray(q.answer) ||
+        q.answer.length === 0 ||
+        q.answer.some(answer => !q.options.includes(answer))
+      ) {
+        throw new AppError(`Question ${i + 1}: Multi-select must have at least one valid correct answer`, 400);
+      }
+    }
   }
 
   // Exams always start life as "draft" — the teacher explicitly publishes
@@ -248,18 +262,10 @@ export const downloadSebConfig = catchAsync(async (req, res) => {
   res.send(plist);
 });
 
-// The legacy SEB route used to hand students from the browser into an exam
-// page. Exam sessions are now available only through ExamGuard-bound auth.
+// This legacy launch route is retained as a clear failure for old clients;
+// browser exams launch through the authenticated, one-time token endpoint.
 export const getStudentSebLaunchConfig = catchAsync(async (req, res) => {
-  throw new AppError("Safe Exam Browser launch is disabled. Open exams with UniCORE ExamGuard.", 410);
-});
-
-export const createExamLaunchToken = catchAsync(async (req, res) => {
-  throw new AppError("Safe Exam Browser launch is disabled. Open exams with UniCORE ExamGuard.", 410);
-});
-
-export const consumeExamLaunchToken = catchAsync(async (req, res) => {
-  throw new AppError("Safe Exam Browser launch is disabled. Open exams with UniCORE ExamGuard.", 410);
+  throw new AppError("This legacy exam launch route is no longer supported.", 410);
 });
 // ─────────────────────────────────────────────────────────────────────────────
 // Image upload — shared by Coding Lab, Design Lab, and Terminal Lab question
@@ -830,8 +836,9 @@ export const submitExam = catchAsync(async (req, res) => {
     throw new AppError("The exam deadline has passed. Saved answers were finalized.", 410);
   }
 
+  const validatedAnswers = normalizeStudentExamAnswers(exam, answers);
   const { processedAnswers, totalAutoScore, totalMaxMarks, status, needsReview } =
-    autoGradeSubmission(exam, answers);
+    autoGradeSubmission(exam, validatedAnswers);
   const update = {
     answers: processedAnswers,
     totalAutoScore,
@@ -881,6 +888,8 @@ export const submitExam = catchAsync(async (req, res) => {
     }
     throw new AppError("This exam has already been submitted", 403);
   }
+
+  await stopExamSessions(studentId, examId);
 
   res.status(200).json({
     status: "success",
@@ -998,12 +1007,7 @@ export const autosaveExam = catchAsync(async (req, res) => {
     throw new AppError("The exam deadline has passed. Saved answers were finalized.", 410);
   }
 
-  const normalizedAnswers = answers.map(ans => ({
-    questionId: ans.questionId,
-    type: ans.type,
-    answer: ans.answer,
-    codeOutput: ans.codeOutput,
-  }));
+  const normalizedAnswers = normalizeStudentExamAnswers(exam, answers);
   const autosaveFilter = {
       _id: submission._id,
       examId,
@@ -1183,125 +1187,6 @@ export const getExamLiveMonitor = catchAsync(async (req, res) => {
           : 0,
       },
       students,
-    },
-  });
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Fault/Exit Tracking — Records when student exits, loses fullscreen, etc.
-// 3 exits = exam auto-submits. Linux users can exit and re-enter normally
-// up to the fault limit.
-// ─────────────────────────────────────────────────────────────────────────────
-
-export const recordExamFault = catchAsync(async (req, res) => {
-  const { examId } = req.params;
-  const studentId = req.user._id;
-  const { reason = "window_blur", currentQuestionId = null } = req.body;
-
-  if (!mongoose.isValidObjectId(examId)) {
-    throw new AppError("Invalid exam id", 400);
-  }
-
-  const exam = await Exam.findById(examId).select("+sebConfigKey");
-  if (!exam) throw new AppError("Exam not found", 404);
-
-  // SEB gate — faults logged by student browser, so if SEB required, must come from SEB
-  assertSebIfRequired(exam, req);
-
-  const submission = await Submission.findOne({ examId, studentId });
-  if (!submission || !["in-progress", "submitted"].includes(submission.status)) {
-    return res.status(200).json({ status: "success", message: "No active session" });
-  }
-
-  // If already auto-submitted, don't accept more faults
-  if (submission.autoSubmittedDueToFaults) {
-    return res.status(403).json({ status: "error", message: "Exam already auto-submitted due to faults" });
-  }
-
-  // Increment fault counter
-  submission.faultCount = (submission.faultCount || 0) + 1;
-  submission.faultLog.push({
-    timestamp: new Date(),
-    reason,
-    lastAnswerId: currentQuestionId,
-  });
-
-  // Check if we've hit the limit (default 3)
-  if (submission.faultCount >= (submission.maxFaults || 3)) {
-    // Auto-submit the exam
-    submission.autoSubmittedDueToFaults = true;
-    submission.status = "submitted";
-    submission.submittedAt = new Date();
-
-    // Auto-grade if possible
-    const { processedAnswers, totalAutoScore, totalMaxMarks, status, needsReview } =
-      autoGradeSubmission(exam, submission.answers || []);
-
-    submission.answers = processedAnswers;
-    submission.totalAutoScore = totalAutoScore;
-    submission.totalScore = totalAutoScore;
-    submission.totalMaxMarks = totalMaxMarks;
-    submission.status = status;
-    submission.needsReview = needsReview;
-
-    if (exam.security?.recordViolations !== false) {
-      submission.flags = [...new Set([...(submission.flags || []), "auto-submitted-faults"])];
-    }
-
-    await submission.save();
-
-    return res.status(200).json({
-      status: "success",
-      message: "Exam auto-submitted due to fault limit",
-      data: {
-        faultCount: submission.faultCount,
-        maxFaults: submission.maxFaults || 3,
-        autoSubmitted: true,
-        submission,
-      },
-    });
-  }
-
-  await submission.save();
-
-  res.status(200).json({
-    status: "success",
-    message: `Fault recorded (${submission.faultCount}/${submission.maxFaults || 3})`,
-    data: {
-      faultCount: submission.faultCount,
-      maxFaults: submission.maxFaults || 3,
-      autoSubmitted: false,
-      remainingAttempts: (submission.maxFaults || 3) - submission.faultCount,
-    },
-  });
-});
-
-export const getFaultStatus = catchAsync(async (req, res) => {
-  const { examId } = req.params;
-  const studentId = req.user._id;
-
-  if (!mongoose.isValidObjectId(examId)) {
-    throw new AppError("Invalid exam id", 400);
-  }
-
-  const exam = await Exam.findById(examId).select("+sebConfigKey");
-  if (!exam) throw new AppError("Exam not found", 404);
-
-  assertSebIfRequired(exam, req);
-
-  const submission = await Submission.findOne({ examId, studentId });
-  if (!submission || !["in-progress", "submitted"].includes(submission.status)) {
-    return res.status(404).json({ status: "error", message: "No active session" });
-  }
-
-  res.status(200).json({
-    status: "success",
-    data: {
-      faultCount: submission.faultCount || 0,
-      maxFaults: submission.maxFaults || 3,
-      autoSubmitted: submission.autoSubmittedDueToFaults || false,
-      remainingAttempts: (submission.maxFaults || 3) - (submission.faultCount || 0),
-      faultLog: submission.faultLog || [],
     },
   });
 });

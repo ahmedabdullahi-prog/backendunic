@@ -71,7 +71,7 @@ function request(overrides = {}) {
   return {
     params: { examId },
     user: { _id: studentId, role: "student", status: "active" },
-    headers: { "user-agent": "ExamGuard" },
+    headers: { "user-agent": "Chrome" },
     body: { cameraOk: true },
     ...overrides,
   };

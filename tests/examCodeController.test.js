@@ -68,12 +68,12 @@ function request(overrides = {}) {
     params: { examId: exam._id, questionId },
     body: { language: "python", code: "print(42)", stdin: "" },
     user: { _id: "student-1", role: "student", status: "active" },
-    headers: { "user-agent": "ExamGuard" },
+    headers: { "user-agent": "Chrome" },
     ...overrides,
   };
 }
 
-describe("ExamGuard code execution authorization", () => {
+describe("browser code execution authorization", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     exam.security.sebRequired = false;
@@ -133,7 +133,7 @@ describe("ExamGuard code execution authorization", () => {
     expect(runCode).not.toHaveBeenCalled();
   });
 
-  it("keeps Safe Exam Browser-required exams blocked in ExamGuard", async () => {
+  it("keeps Safe Exam Browser-required exams blocked in a standard browser", async () => {
     exam.security.sebRequired = true;
     await expect(invoke(request())).rejects.toMatchObject({ statusCode: 428 });
     expect(runCode).not.toHaveBeenCalled();

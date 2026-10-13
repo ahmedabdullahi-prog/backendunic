@@ -16,7 +16,7 @@ const validationCommandSchema = new mongoose.Schema(
 const questionSchema = new mongoose.Schema({
   type: {
     type: String,
-    enum: ["mcq", "truefalse", "essay", "lab", "os_windows", "os_linux", "design_lab", "networking_lab"],
+    enum: ["mcq", "multi_select", "truefalse", "short_answer", "essay", "lab", "os_windows", "os_linux", "design_lab", "networking_lab"],
     required: true,
   },
   question: { type: String, required: true }, // question text / requirements

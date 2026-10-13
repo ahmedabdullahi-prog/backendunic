@@ -26,11 +26,8 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
     .select("+sebConfigKey")
     .populate({ path: "classId", select: "status" });
   if (!exam) throw new AppError("Exam not found.", 404);
-  if (exam.security?.microphoneRequired) {
-    throw new AppError("This exam requires microphone monitoring, which ExamGuard does not support yet.", 428);
-  }
   if (exam.security?.browserLock) {
-    throw new AppError("This exam requires a managed browser lock, which ExamGuard does not support.", 428);
+    throw new AppError("This exam requires a managed browser lock that is not supported in a standard browser.", 428);
   }
 
   assertSebIfRequired(exam, req);

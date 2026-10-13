@@ -148,36 +148,6 @@ export const authService = {
     };
   },
 
-  async createDesktopSession(userId, device, ip) {
-    const user = await userRepository.findById(userId);
-    if (!user || user.status !== "active" || user.role !== "student") {
-      throw new AppError("Student account is unavailable.", 401);
-    }
-
-    const deviceEntry = this._buildDeviceEntry(device);
-    if (deviceEntry) this._recordDevice(user, deviceEntry);
-
-    const { accessToken, refreshToken } = this._issueTokens(user, {
-      clientType: "examguard",
-    });
-    await this._saveRefreshTokenDoc({
-      userId: user._id,
-      rawRefreshToken: refreshToken,
-      family: crypto.randomUUID(),
-      device: deviceEntry,
-      ip,
-    });
-
-    user.lastLogin = new Date();
-    await userRepository.save(user);
-
-    return {
-      user: await this._formatUser(user),
-      accessToken,
-      refreshToken,
-    };
-  },
-
   async findOrCreateGoogleUser({ googleId, email, name, photo, emailVerified }) {
     if (!isGoogleEmailVerified(emailVerified)) {
       throw new AppError("Google account email is not verified.", 400);
@@ -387,9 +357,7 @@ export const authService = {
 
         // Issue a fresh access token; keep the current refresh cookie if still valid,
         // otherwise mint a new refresh token in the same family.
-        const { accessToken, refreshToken: newRefreshToken } = this._issueTokens(user, {
-          clientType: decoded.clientType,
-        });
+        const { accessToken, refreshToken: newRefreshToken } = this._issueTokens(user);
         if (!latest) {
           await this._saveRefreshTokenDoc({
             userId: user._id,
@@ -434,9 +402,7 @@ export const authService = {
       throw new AppError("User account disabled or not found.", 401);
     }
 
-    const { accessToken, refreshToken: newRefreshToken } = this._issueTokens(user, {
-      clientType: decoded.clientType,
-    });
+    const { accessToken, refreshToken: newRefreshToken } = this._issueTokens(user);
     await this._saveRefreshTokenDoc({
       userId: user._id,
       rawRefreshToken: newRefreshToken,
@@ -513,17 +479,14 @@ export const authService = {
     }
   },
 
-  _issueTokens(user, { clientType } = {}) {
+  _issueTokens(user) {
     const userId = user._id ? user._id.toString() : user.id;
-    const claims = clientType === "examguard" ? { clientType } : {};
     const accessToken = tokenService.generateAccessToken({
       id: userId,
       role: user.role,
-      ...claims,
     });
     const refreshToken = tokenService.generateRefreshToken({
       id: userId,
-      ...claims,
     });
     return { accessToken, refreshToken };
   },

@@ -196,6 +196,15 @@ export async function execCommand(sessionId, command) {
   return output;
 }
 
+export function getSessionMetadata(sessionId) {
+  const session = sessions.get(sessionId);
+  if (!session) return null;
+  return {
+    studentId: session.studentId,
+    examId: session.examId,
+  };
+}
+
 // ─── List files in student home ──────────────────────────────────────────────
 export async function listFiles(sessionId, path = "/home/student") {
   return execCommand(sessionId, `ls -la ${path} 2>&1`);
@@ -247,6 +256,17 @@ export async function stopSession(sessionId) {
 export async function stopStudentSessions(studentId) {
   for (const [sessionId, session] of sessions.entries()) {
     if (session.studentId === String(studentId)) {
+      await stopSession(sessionId);
+    }
+  }
+}
+
+export async function stopExamSessions(studentId, examId) {
+  for (const [sessionId, session] of sessions.entries()) {
+    if (
+      session.studentId === String(studentId) &&
+      session.examId === String(examId)
+    ) {
       await stopSession(sessionId);
     }
   }
