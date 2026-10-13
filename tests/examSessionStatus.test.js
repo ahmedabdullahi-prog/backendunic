@@ -4,13 +4,13 @@ const {
   examFindById,
   submissionFindOne,
   assertExamCurrentlyEnterable,
-  assertStudentEnrolledInExam,
+  assertStudentCanAccessExam,
   finalizeExpiredSubmission,
 } = vi.hoisted(() => ({
   examFindById: vi.fn(),
   submissionFindOne: vi.fn(),
   assertExamCurrentlyEnterable: vi.fn(),
-  assertStudentEnrolledInExam: vi.fn(),
+  assertStudentCanAccessExam: vi.fn(),
   finalizeExpiredSubmission: vi.fn(),
 }));
 
@@ -18,7 +18,7 @@ vi.mock("../model/Exam.js", () => ({ default: { findById: examFindById } }));
 vi.mock("../model/Submission.js", () => ({ default: { findOne: submissionFindOne } }));
 vi.mock("../services/examEligibility.service.js", () => ({
   assertExamCurrentlyEnterable,
-  assertStudentEnrolledInExam,
+  assertStudentCanAccessExam,
 }));
 vi.mock("../services/examDeadline.service.js", () => ({ finalizeExpiredSubmission }));
 
@@ -29,7 +29,7 @@ const examId = "507f1f77bcf86cd799439011";
 const user = { _id: "507f191e810c19729de860ea", role: "student", status: "active" };
 const exam = {
   _id: examId,
-  classId: { status: "active", students: ["university-student-1"] },
+  classId: { status: "active", students: [] },
   security: { sebRequired: false },
 };
 const request = { headers: {}, protocol: "https", get: () => "api.example.test" };
@@ -45,7 +45,7 @@ describe("getStudentExamSessionStatus", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     examFindById.mockReturnValue(examQuery());
-    assertStudentEnrolledInExam.mockResolvedValue({ _id: "university-student-1" });
+    assertStudentCanAccessExam.mockResolvedValue(true);
     assertExamCurrentlyEnterable.mockResolvedValue(undefined);
   });
 
@@ -55,6 +55,7 @@ describe("getStudentExamSessionStatus", () => {
 
     const result = await getStudentExamSessionStatus({ examId, user, request, now });
 
+    expect(assertStudentCanAccessExam).toHaveBeenCalledWith(user, exam);
     expect(result).toEqual({
       examId,
       status: "not-started",

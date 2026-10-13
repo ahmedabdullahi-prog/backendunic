@@ -6,9 +6,7 @@ const {
   examFindById,
   submissionFind,
   submissionFindOne,
-  resolveStudentRecord,
-  assertStudentEnrolledInExam,
-  isExamClassEnrollmentRequired,
+  assertStudentCanAccessExam,
   syncExamStatuses,
   syncSingleExamStatus,
 } = vi.hoisted(() => ({
@@ -17,9 +15,7 @@ const {
   examFindById: vi.fn(),
   submissionFind: vi.fn(),
   submissionFindOne: vi.fn(),
-  resolveStudentRecord: vi.fn(),
-  assertStudentEnrolledInExam: vi.fn(),
-  isExamClassEnrollmentRequired: vi.fn(),
+  assertStudentCanAccessExam: vi.fn(),
   syncExamStatuses: vi.fn(),
   syncSingleExamStatus: vi.fn(),
 }));
@@ -32,9 +28,7 @@ vi.mock("../model/Submission.js", () => ({
   default: { find: submissionFind, findOne: submissionFindOne },
 }));
 vi.mock("../services/examEligibility.service.js", () => ({
-  resolveStudentRecord,
-  assertStudentEnrolledInExam,
-  isExamClassEnrollmentRequired,
+  assertStudentCanAccessExam,
 }));
 vi.mock("../services/Examlifecycle.service.js", () => ({
   syncExamStatuses,
@@ -76,8 +70,6 @@ function invoke(handler, req) {
 describe("student exam discovery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    resolveStudentRecord.mockResolvedValue({ _id: "university-student-1" });
-    isExamClassEnrollmentRequired.mockReturnValue(true);
     classFind.mockReturnValue({
       select: () => ({ lean: async () => [{ _id: "class-1" }] }),
     });
@@ -91,17 +83,14 @@ describe("student exam discovery", () => {
     });
     syncExamStatuses.mockResolvedValue([exam]);
     syncSingleExamStatus.mockResolvedValue(exam);
-    assertStudentEnrolledInExam.mockResolvedValue({ _id: "university-student-1" });
+    assertStudentCanAccessExam.mockResolvedValue(true);
   });
 
-  it("returns only student-safe exams enrolled through an active class", async () => {
+  it("returns student-safe exams from active classes without filtering by roster", async () => {
     const result = await invoke(getStudentExams, { user: student });
     expect(result.statusCode).toBe(200);
     expect(result.headers["Cache-Control"]).toBe("no-store");
-    expect(classFind).toHaveBeenCalledWith({
-      students: "university-student-1",
-      status: "active",
-    });
+    expect(classFind).toHaveBeenCalledWith({ status: "active" });
     expect(examFind).toHaveBeenCalledWith({
       classId: { $in: ["class-1"] },
       status: { $ne: "draft" },
@@ -118,36 +107,11 @@ describe("student exam discovery", () => {
     expect(JSON.stringify(result.body)).not.toContain("MUST-NOT-LEAK");
   });
 
-  it("returns no exams when the student has no enrolled student record", async () => {
-    resolveStudentRecord.mockResolvedValueOnce(null);
-    const result = await invoke(getStudentExams, { user: student });
-    expect(result.body.data.exams).toEqual([]);
-    expect(classFind).not.toHaveBeenCalled();
-  });
-
-  it("lists exams from active classes without requiring a roster link when enforcement is disabled", async () => {
-    isExamClassEnrollmentRequired.mockReturnValue(false);
-    classFind.mockReturnValue({
-      select: () => ({ lean: async () => [{ _id: "class-1" }, { _id: "class-2" }] }),
-    });
-
-    const result = await invoke(getStudentExams, { user: student });
-
-    expect(result.statusCode).toBe(200);
-    expect(resolveStudentRecord).not.toHaveBeenCalled();
-    expect(classFind).toHaveBeenCalledWith({ status: "active" });
-    expect(examFind).toHaveBeenCalledWith({
-      classId: { $in: ["class-1", "class-2"] },
-      status: { $ne: "draft" },
-    });
-    expect(result.body.data.exams[0].canStart).toBe(true);
-  });
-
   it("rejects non-student accounts from exam discovery", async () => {
     await expect(invoke(getStudentExams, {
       user: { ...student, role: "teacher" },
     })).rejects.toMatchObject({ statusCode: 403 });
-    expect(resolveStudentRecord).not.toHaveBeenCalled();
+    expect(classFind).not.toHaveBeenCalled();
   });
 
   it("reports an existing attempt for resume and blocks submitted attempts", async () => {
@@ -180,11 +144,11 @@ describe("student exam discovery", () => {
     });
   });
 
-  it("returns enrolled exam details and blocks SEB exams from ExamGuard", async () => {
+  it("returns exam details regardless of roster membership and blocks SEB exams from ExamGuard", async () => {
     const sebExam = {
       ...exam,
       security: { ...exam.security, sebRequired: true },
-      classId: { students: ["university-student-1"], status: "active" },
+      classId: { students: [], status: "active" },
     };
     examFindById.mockReturnValue({
       populate: async () => sebExam,
@@ -197,7 +161,7 @@ describe("student exam discovery", () => {
       params: { examId: exam._id },
       user: student,
     });
-    expect(assertStudentEnrolledInExam).toHaveBeenCalledWith(student, sebExam);
+    expect(assertStudentCanAccessExam).toHaveBeenCalledWith(student, sebExam);
     expect(result.body.data.exam).toMatchObject({
       title: exam.title,
       instructions: exam.instructions,

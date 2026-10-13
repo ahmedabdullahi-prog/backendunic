@@ -136,6 +136,11 @@ domain. The frontend production build uses its deployment-provided
 them. Never deploy the dummy Turnstile keys, local API URL, or local cookie
 settings.
 
+Exam access does not require class-roster membership. The backend still
+requires an authenticated, active student, an active class, and an exam that
+is otherwise available; exam sessions and submissions remain tied to the
+authenticated student.
+
 ## Validation commands
 
 ```sh

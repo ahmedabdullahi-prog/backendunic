@@ -8,7 +8,7 @@ import User from "../model/User.js";
 import { authService } from "../services/auth.service.js";
 import {
   assertExamCurrentlyEnterable,
-  assertStudentEnrolledInExam,
+  assertStudentCanAccessExam,
 } from "../services/examEligibility.service.js";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
@@ -63,12 +63,12 @@ async function loadEligibleExam(examId, user, now = new Date()) {
 
   const exam = await Exam.findById(examId)
     .select("+sebConfigKey")
-    .populate({ path: "classId", select: "students status" });
+    .populate({ path: "classId", select: "status" });
   if (!exam) throw new AppError("Exam not found.", 404);
 
   failClosedForUnsupportedSecurity(exam);
   await assertExamCurrentlyEnterable(exam, now);
-  await assertStudentEnrolledInExam(user, exam);
+  await assertStudentCanAccessExam(user, exam);
 
   const submission = await Submission.findOne({
     examId: exam._id,
