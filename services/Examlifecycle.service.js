@@ -125,7 +125,6 @@ export async function syncExamStatuses(exams) {
   }
 
   const bulkOps = [];
-  const now = new Date();
 
   for (const exam of exams) {
     if (!candidateIds.some(id => String(id) === String(exam._id))) continue;

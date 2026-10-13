@@ -56,7 +56,7 @@ async function loadEligibleExam(examId, user, now = new Date()) {
   }
 
   const exam = await Exam.findById(examId)
-    .select("+sebConfigKey")
+    .select("-questions")
     .populate({ path: "classId", select: "status" });
   if (!exam) throw new AppError("Exam not found.", 404);
 

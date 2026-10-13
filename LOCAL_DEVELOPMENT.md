@@ -98,6 +98,10 @@ Check that the API is running:
 curl http://localhost:8080/api/v1/health
 ```
 
+`/api/v1/health` is a lightweight liveness check. The root path `/` is used by
+Azure App Service Health Check and reports readiness, returning 503 until
+MongoDB is connected; `/api/v1/health/ready` exposes the same readiness check.
+
 ## Test local flows
 
 1. Open `http://localhost:5173` and confirm the Turnstile widget appears on

@@ -100,7 +100,9 @@ app.use((req, res, next) => {
 });
 
 // ── Health probes (Lightweight Liveness & Dependency Readiness) ─────────────
-app.get(["/", "/health", "/healthz", "/live", "/api/health", "/api/v1/health"], livenessHandler);
+// Azure App Service probes "/", so it must reflect core dependency readiness.
+app.get("/", readinessHandler);
+app.get(["/health", "/healthz", "/live", "/api/health", "/api/v1/health"], livenessHandler);
 app.get(["/ready", "/readyz", "/health/ready", "/api/health/ready", "/api/v1/health/ready"], readinessHandler);
 
 // ── API routes ────────────────────────────────────────────────────────────────
