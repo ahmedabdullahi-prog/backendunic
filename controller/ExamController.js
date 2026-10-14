@@ -18,6 +18,7 @@ import { stopExamSessions } from "../services/DockerService.js";
 import { normalizeStudentExamAnswers } from "../services/examAnswerValidation.service.js";
 import { AppError } from "../utils/AppError.js";
 import { validateLinuxTerminalQuestions } from "../utils/linuxTerminal.js";
+import { attachDesignSnapshots } from "../services/examDesignSnapshot.service.js";
 import { catchAsync } from "../utils/catchAsync.js";
 import { assertSebIfRequired } from "../utils/sebCheck.js";
 import { buildSebPlist } from "../utils/Sebconfig.js";
@@ -884,7 +885,12 @@ export const submitExam = catchAsync(async (req, res) => {
   }
 
   if (submission.status !== "in-progress") {
-    throw new AppError("This exam has already been submitted", 403);
+    res.status(200).json({
+      status: "success",
+      message: "Exam was already submitted.",
+      data: { submission, duplicate: true },
+    });
+    return;
   }
 
   if (new Date(submission.sessionEndsAt) <= new Date()) {
@@ -893,8 +899,9 @@ export const submitExam = catchAsync(async (req, res) => {
   }
 
   const validatedAnswers = normalizeStudentExamAnswers(exam, answers);
+  const answersWithDesignSnapshots = await attachDesignSnapshots(exam, studentId, validatedAnswers);
   const { processedAnswers, totalAutoScore, totalMaxMarks, status, needsReview } =
-    autoGradeSubmission(exam, validatedAnswers);
+    autoGradeSubmission(exam, answersWithDesignSnapshots);
   const update = {
     answers: processedAnswers,
     totalAutoScore,
@@ -941,6 +948,14 @@ export const submitExam = catchAsync(async (req, res) => {
       }
       await finalizeExpiredSubmission({ exam, submissionId: submission._id, examId, studentId });
       throw new AppError("The exam deadline has passed. Saved answers were finalized.", 410);
+    }
+    if (latest && latest.status !== "in-progress") {
+      res.status(200).json({
+        status: "success",
+        message: "Exam was already submitted.",
+        data: { submission: latest, duplicate: true },
+      });
+      return;
     }
     throw new AppError("This exam has already been submitted", 403);
   }
@@ -991,7 +1006,7 @@ export const logCheating = catchAsync(async (req, res) => {
   }
 
   const submission = await Submission.findOne({ examId, studentId });
-  if (!submission || !["in-progress", "submitted"].includes(submission.status)) {
+  if (!submission) {
     throw new AppError("No active exam session found", 404);
   }
 
@@ -1011,8 +1026,30 @@ export const logCheating = catchAsync(async (req, res) => {
     });
   }
 
-  submission.cheatingLogs.push({ action: normalizedAction, timestamp: Date.now() });
-  await submission.save();
+  if (submission.status !== "in-progress") {
+    return res.status(200).json({
+      status: "success",
+      recorded: false,
+      data: { recorded: false },
+    });
+  }
+
+  const recorded = await Submission.findOneAndUpdate(
+    { _id: submission._id, examId, studentId, status: "in-progress" },
+    { $push: { cheatingLogs: { action: normalizedAction, timestamp: new Date() } } },
+    { returnDocument: "after" },
+  );
+  if (!recorded) {
+    const current = await Submission.findOne({ _id: submission._id, examId, studentId });
+    if (current && current.status !== "in-progress") {
+      return res.status(200).json({
+        status: "success",
+        recorded: false,
+        data: { recorded: false },
+      });
+    }
+    throw new AppError("No active exam session found", 404);
+  }
 
   res.status(200).json({
     status: "success",

@@ -108,24 +108,50 @@ export const saveGrading = catchAsync(async (req, res) => {
   const teacherId = req.user._id;
   const { answers = [], finalize = false } = req.body;
 
-  await requireTeacherExam(examId, teacherId);
+  const exam = await requireTeacherExam(examId, teacherId);
+  if (!Array.isArray(answers)) {
+    throw new AppError("Grading answers must be an array.", 400);
+  }
 
   const submission = await Submission.findOne({ _id: subId, examId });
   if (!submission) throw new AppError("Submission not found", 404);
 
-  // Apply teacher scores answer by answer
+  const preparedUpdates = [];
+  const updatedQuestions = new Set();
   for (const update of answers) {
-    const ans = submission.answers.find(
-      (a) => a.questionId?.toString() === update.questionId
-    );
-    if (!ans) continue;
-
-    const maxMarks = update.maxMarks || 0;
-    const prevScore = ans.manualScore;
-
-    if (update.manualScore !== undefined && update.manualScore !== null) {
-      ans.manualScore = Math.max(0, Math.min(Number(update.manualScore), maxMarks));
+    if (!update || typeof update !== "object") {
+      throw new AppError("Each grading answer must be an object.", 400);
     }
+    const questionId = update.questionId?.toString?.() || update.questionId;
+    const question = exam.questions.id(questionId);
+    const ans = submission.answers.find(
+      (a) => a.questionId?.toString() === questionId
+    );
+    if (!question || !ans) throw new AppError("A graded answer does not belong to this submission.", 400);
+    if (updatedQuestions.has(String(questionId))) {
+      throw new AppError("A question can only be graded once per request.", 400);
+    }
+    updatedQuestions.add(String(questionId));
+
+    const maxMarks = Number(question.marks) || 0;
+    let manualScore;
+    if (Object.hasOwn(update, "manualScore")) {
+      if (update.manualScore === null || update.manualScore === "") {
+        manualScore = null;
+      } else {
+        manualScore = Number(update.manualScore);
+        if (!Number.isFinite(manualScore) || manualScore < 0 || manualScore > maxMarks) {
+          throw new AppError(`Score for this question must be between 0 and ${maxMarks}.`, 400);
+        }
+      }
+    }
+    preparedUpdates.push({ update, ans, questionId, manualScore });
+  }
+
+  // Apply changes only after every question and score has been validated.
+  for (const { update, ans, questionId, manualScore } of preparedUpdates) {
+    const prevScore = ans.manualScore;
+    if (manualScore !== undefined) ans.manualScore = manualScore;
     if (update.teacherFeedback !== undefined) ans.teacherFeedback = update.teacherFeedback;
     if (update.privateNotes !== undefined) ans.privateNotes = update.privateNotes;
     if (update.rubricScores !== undefined) ans.rubricScores = update.rubricScores;
@@ -136,7 +162,7 @@ export const saveGrading = catchAsync(async (req, res) => {
     if (prevScore !== ans.manualScore) {
       await logGradingAction({
         submissionId: subId, examId, studentId: submission.studentId,
-        teacherId, action: "score_changed", questionId: update.questionId,
+        teacherId, action: "score_changed", questionId,
         before: prevScore, after: ans.manualScore,
       });
     }

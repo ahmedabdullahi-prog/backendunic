@@ -157,6 +157,7 @@ export function autoGradeSubmission(exam, answers) {
       questionId:      ans.questionId,
       type:            ans.type || question.type,
       answer:          ans.answer,
+      designSnapshot:  ans.designSnapshot,
       codeOutput:      ans.codeOutput || "",
       fileUrls:        ans.fileUrls || [],
       autoScore:       score,
