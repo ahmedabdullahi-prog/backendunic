@@ -1,13 +1,71 @@
+import mongoose from "mongoose";
 import Design from "../model/Design.model.js";
+import Exam from "../model/Exam.js";
+import Submission from "../model/Submission.js";
+import { assertStudentCanAccessExam } from "../services/examEligibility.service.js";
+import { AppError } from "../utils/AppError.js";
+
+function sendError(res, error, fallback) {
+  const statusCode = error.statusCode || 500;
+  return res.status(statusCode).json({
+    error: statusCode < 500 ? error.message : fallback,
+  });
+}
+
+async function assertExamDesignAccess(req, design) {
+  if (!design.examId && !design.questionId) return;
+  if (!design.examId || !design.questionId) {
+    throw new AppError("This design has an incomplete exam association.", 403);
+  }
+  if (
+    !mongoose.isValidObjectId(design.examId) ||
+    !mongoose.isValidObjectId(design.questionId)
+  ) {
+    throw new AppError("This design has an invalid exam association.", 403);
+  }
+
+  const exam = await Exam.findById(design.examId);
+  const question = exam?.questions?.id(String(design.questionId));
+  if (!exam || !question || question.type !== "design_lab") {
+    throw new AppError("This design is not associated with an available design question.", 403);
+  }
+
+  await assertStudentCanAccessExam(req.user, exam);
+  const activeAttempt = await Submission.exists({
+    examId: design.examId,
+    studentId: req.user._id,
+    status: "in-progress",
+    sessionEndsAt: { $gt: new Date() },
+  });
+  if (!activeAttempt) {
+    throw new AppError("An active exam attempt is required to access this design.", 403);
+  }
+}
+
+async function validateExamDesignContext(req) {
+  const { examId, questionId } = req.body;
+  if (!examId && !questionId) return null;
+  if (!examId || !questionId) {
+    throw new AppError("Both examId and questionId are required for an exam design.", 400);
+  }
+  if (!mongoose.isValidObjectId(examId) || !mongoose.isValidObjectId(questionId)) {
+    throw new AppError("Valid examId and questionId values are required.", 400);
+  }
+
+  const designContext = { examId, questionId };
+  await assertExamDesignAccess(req, designContext);
+  return designContext;
+}
 
 // CREATE DESIGN
 export const createDesign = async (req, res) => {
   try {
+    const examContext = await validateExamDesignContext(req);
     const { name, canvas_json, width, height } = req.body;
-    const userId = req.user ? req.user._id : null;
     
     const design = new Design({
-      userId,
+      userId: req.user._id,
+      ...examContext,
       name: name || "Untitled Design",
       canvas_json: canvas_json || "{}",
       width: width || 1080,
@@ -19,7 +77,7 @@ export const createDesign = async (req, res) => {
     res.status(201).json(design);
   } catch (error) {
     console.error("Create Design Error:", error);
-    res.status(500).json({ error: "Failed to create design" });
+    sendError(res, error, "Failed to create design");
   }
 };
 
@@ -39,9 +97,10 @@ export const getDesignById = async (req, res) => {
   try {
     const design = await Design.findOne({ _id: req.params.id, userId: req.user._id });
     if (!design) return res.status(404).json({ error: "Not found" });
+    await assertExamDesignAccess(req, design);
     res.status(200).json(design);
   } catch (error) {
-    res.status(500).json({ error: "Failed" });
+    sendError(res, error, "Failed to load design");
   }
 };
 
@@ -53,30 +112,39 @@ export const updateDesign = async (req, res) => {
     for (const field of ["name", "canvas_json", "width", "height", "thumbnail_url"]) {
       if (Object.hasOwn(req.body, field)) updateData[field] = req.body[field];
     }
+    const existing = await Design.findOne({ _id: id, userId: req.user._id });
+    if (!existing) return res.status(404).json({ error: "Design not found" });
+    await assertExamDesignAccess(req, existing);
     const design = await Design.findOneAndUpdate(
       { _id: id, userId: req.user._id },
       { $set: updateData },
-      { new: true, runValidators: true },
+      { returnDocument: "after", runValidators: true },
     );
     if (!design) return res.status(404).json({ error: "Design not found" });
     
     res.status(200).json(design);
   } catch (error) {
-    res.status(500).json({ error: "Failed to update design" });
+    sendError(res, error, "Failed to update design");
   }
 };
 
 // DELETE DESIGN
 export const deleteDesign = async (req, res) => {
   try {
-    const design = await Design.findOneAndDelete({
+    const design = await Design.findOne({
       _id: req.params.id,
       userId: req.user._id,
     });
     if (!design) return res.status(404).json({ error: "Design not found" });
+    await assertExamDesignAccess(req, design);
+    await Design.findOneAndDelete({
+      _id: req.params.id,
+      userId: req.user._id,
+    });
+    await design.deleteOne();
     res.status(200).json({ ok: true });
   } catch (error) {
-    res.status(500).json({ error: "Failed to delete design" });
+    sendError(res, error, "Failed to delete design");
   }
 };
 
@@ -91,6 +159,7 @@ export const addPage = async (req, res) => {
     const { id } = req.params;
     const design = await Design.findOne({ _id: id, userId: req.user._id });
     if (!design) return res.status(404).json({ error: "Not found" });
+    await assertExamDesignAccess(req, design);
     
     const sort_order = req.body.after_sort_order !== undefined ? req.body.after_sort_order + 1 : design.pages.length;
     design.pages.push({ title: `Page ${design.pages.length + 1}`, canvas_json: "{}", sort_order });
@@ -98,7 +167,7 @@ export const addPage = async (req, res) => {
     await design.save();
     res.status(201).json(design.pages[design.pages.length - 1]);
   } catch (error) {
-    res.status(500).json({ error: "Failed" });
+    sendError(res, error, "Failed to add design page");
   }
 };
 
@@ -111,6 +180,7 @@ export const updatePage = async (req, res) => {
       "pages._id": pageId,
     });
     if (!design) return res.status(404).json({ error: "Not found" });
+    await assertExamDesignAccess(req, design);
     
     const page = design.pages.id(pageId);
     if (req.body.canvas_json) page.canvas_json = req.body.canvas_json;
@@ -119,7 +189,7 @@ export const updatePage = async (req, res) => {
     await design.save();
     res.status(200).json(page);
   } catch (error) {
-    res.status(500).json({ error: "Failed" });
+    sendError(res, error, "Failed to update design page");
   }
 };
 
@@ -132,6 +202,7 @@ export const duplicatePage = async (req, res) => {
       "pages._id": pageId,
     });
     if (!design) return res.status(404).json({ error: "Not found" });
+    await assertExamDesignAccess(req, design);
     
     const page = design.pages.id(pageId);
     design.pages.push({ 
@@ -143,7 +214,7 @@ export const duplicatePage = async (req, res) => {
     await design.save();
     res.status(201).json(design.pages[design.pages.length - 1]);
   } catch (error) {
-    res.status(500).json({ error: "Failed" });
+    sendError(res, error, "Failed to duplicate design page");
   }
 };
 
@@ -156,11 +227,12 @@ export const deletePage = async (req, res) => {
       "pages._id": pageId,
     });
     if (!design) return res.status(404).json({ error: "Not found" });
+    await assertExamDesignAccess(req, design);
     
     design.pages.pull(pageId);
     await design.save();
     res.status(200).json({ ok: true });
   } catch (error) {
-    res.status(500).json({ error: "Failed" });
+    sendError(res, error, "Failed to delete design page");
   }
 };

@@ -110,6 +110,9 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
 
   const docker = createDockerClient(options);
   const image = options.image || resolvedImage;
+  if (!image) {
+    throw new AppError("The isolated code runner image is unavailable.", 503);
+  }
   const runDir = "/tmp/run";
   // Base64-encode the student's code so we never have to worry about
   // escaping quotes/backticks/newlines when building the shell command.

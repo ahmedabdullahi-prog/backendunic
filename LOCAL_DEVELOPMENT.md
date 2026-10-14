@@ -44,6 +44,31 @@ development-only MongoDB URI in `DATABASEURL`. For example, with a local MongoDB
 server listening on its default port, the provided URI creates/uses the
 `Unicore` database.
 
+## Isolated lab sandbox
+
+Linux terminal sessions require access to a Docker daemon and the project's
+`exam-sandbox:latest` image. Build the image from the backend directory:
+
+```sh
+cd universitybackend-
+docker build -t exam-sandbox:latest -f Dockerfile.sandbox .
+docker image inspect exam-sandbox:latest
+docker info
+```
+
+The backend reports the sandbox as unavailable if Docker cannot be reached or
+the image is missing; it does not substitute a generic Ubuntu image that lacks
+the lab's required tools. Docker daemon access grants broad host-level
+privileges; use only an administrator-approved Docker access method. The
+`ENABLE_DOCKER_SANDBOX` setting controls one-shot code execution selection and
+does not replace the Linux terminal's Docker dependency.
+
+For an administrator-approved non-default daemon, set `DOCKER_SOCKET_PATH` to
+its Unix socket path, or set `DOCKER_HOST` to the daemon endpoint. To explicitly
+use this local image for the one-shot code runner in a development environment,
+set `ENABLE_DOCKER_SANDBOX=true` for the backend process. Keep production
+execution configuration unchanged unless separately approved.
+
 ## Turnstile development keys
 
 The frontend example uses Cloudflare's official always-pass dummy sitekey:

@@ -97,6 +97,8 @@ describe("AzureSessionsService", () => {
 
       expect(result.ok).toBe(true);
       expect(result.output).toBe("Hello from Azure Dynamic Sessions!\n");
+      expect(result.stdout).toBe("Hello from Azure Dynamic Sessions!\n");
+      expect(result.stderr).toBe("");
       expect(result.exitCode).toBe(0);
 
       expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -118,13 +120,48 @@ describe("AzureSessionsService", () => {
       expect(bodyObj.properties).toBeUndefined();
     });
 
+    it("parses the actual synchronous result envelope returned by Azure", async () => {
+      process.env.AZURE_SESSION_POOL_ENDPOINT = TEST_POOL_ENDPOINT;
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          identifier: "session-id",
+          executionType: "synchronous",
+          status: "Succeeded",
+          result: {
+            stdout: "UNICORE_STDOUT_OK\n5\n",
+            stderr: "",
+            executionResult: "",
+            executionTimeInMilliseconds: "150",
+          },
+        }),
+      });
+
+      const result = await runPythonInAzureSession(
+        "user123",
+        'print("UNICORE_STDOUT_OK")\nprint(2 + 3)',
+      );
+
+      expect(result).toMatchObject({
+        ok: true,
+        stdout: "UNICORE_STDOUT_OK\n5\n",
+        stderr: "",
+        output: "UNICORE_STDOUT_OK\n5\n",
+        exitCode: 0,
+        executionTime: 150,
+        executionStatus: "succeeded",
+      });
+      expect(result.serviceLatency).toEqual(expect.any(Number));
+    });
+
     it("handles Python execution failure / stderr cleanly", async () => {
       process.env.AZURE_SESSION_POOL_ENDPOINT = TEST_POOL_ENDPOINT;
 
       const mockResponseBody = {
         properties: {
           status: "Failed",
-          stdout: "",
+          stdout: "before error\n",
           stderr: "ZeroDivisionError: division by zero\n",
         },
       };
@@ -138,8 +175,11 @@ describe("AzureSessionsService", () => {
       const result = await runPythonInAzureSession("user123", "1 / 0");
 
       expect(result.ok).toBe(false);
-      expect(result.output).toContain("ZeroDivisionError: division by zero");
+      expect(result.stdout).toBe("before error\n");
+      expect(result.stderr).toBe("ZeroDivisionError: division by zero\n");
+      expect(result.output).toBe("before error\nZeroDivisionError: division by zero\n");
       expect(result.exitCode).toBe(1);
+      expect(result.executionStatus).toBe("failed");
     });
 
     it("truncates output when output exceeds maxOutputChars", async () => {
@@ -161,6 +201,8 @@ describe("AzureSessionsService", () => {
       expect(result.ok).toBe(true);
       expect(result.output.length).toBeLessThan(200);
       expect(result.output).toContain("... [output truncated]");
+      expect(result.stdout).toContain("... [output truncated]");
+      expect(result.stderr).toBe("");
     });
 
     it("handles network timeouts gracefully", async () => {

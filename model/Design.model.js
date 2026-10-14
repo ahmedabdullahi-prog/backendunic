@@ -17,6 +17,8 @@ pageSchema.set('toJSON', {
 const designSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: false },
+    examId: { type: mongoose.Schema.Types.ObjectId, ref: "Exam", default: null, index: true },
+    questionId: { type: mongoose.Schema.Types.ObjectId, default: null },
     name: { type: String, default: "Untitled Design" },
     canvas_json: { type: String, default: "{}" },
     width: { type: Number, default: 1080 },

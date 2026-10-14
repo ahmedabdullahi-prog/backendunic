@@ -49,7 +49,7 @@ vi.mock("../services/examSessionStatus.service.js", () => ({
 }));
 vi.mock("../utils/Sebconfig.js", () => ({ buildSebPlist: vi.fn() }));
 
-const { startExamSession } = await import("../controller/ExamController.js");
+const { startExamSession, autosaveExam } = await import("../controller/ExamController.js");
 const examId = "507f1f77bcf86cd799439011";
 const studentId = "507f191e810c19729de860ea";
 const activeExam = {
@@ -81,6 +81,19 @@ const invoke = () => new Promise((resolve, reject) => {
     user: { _id: studentId, role: "student", status: "active" },
     headers: {},
     get: () => "localhost",
+  }, response, reject);
+});
+
+const invokeAutosave = (body = { answers: [], clientRevision: 1 }) => new Promise((resolve, reject) => {
+  const response = {
+    status: () => response,
+    json: resolve,
+  };
+  autosaveExam({
+    params: { examId },
+    body,
+    user: { _id: studentId, role: "student", status: "active" },
+    headers: {},
   }, response, reject);
 });
 
@@ -139,5 +152,47 @@ describe("browser exam session creation", () => {
     launchTokenFindOne.mockReturnValueOnce({ select: vi.fn().mockResolvedValue(null) });
     await expect(invoke()).rejects.toMatchObject({ statusCode: 403 });
     expect(submissionFindOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("autosaves active answers with one atomic submission write and a server-side deadline filter", async () => {
+    examFindById.mockReturnValue({
+      select: vi.fn().mockResolvedValue(activeExam),
+    });
+    submissionFindOneAndUpdate.mockResolvedValueOnce({ answerRevision: 1 });
+
+    const result = await invokeAutosave();
+
+    expect(result.data.answerRevision).toBe(1);
+    expect(submissionFindOne).not.toHaveBeenCalled();
+    expect(submissionFindOneAndUpdate).toHaveBeenCalledWith(
+      {
+        examId,
+        studentId,
+        status: "in-progress",
+        $expr: { $gt: ["$sessionEndsAt", "$$NOW"] },
+        $or: [
+          { answerRevision: { $lt: 1 } },
+          { answerRevision: { $exists: false } },
+        ],
+      },
+      { $set: { answers: [], answerRevision: 1 } },
+      { returnDocument: "after", runValidators: true },
+    );
+  });
+
+  it("rejects stale autosaves without replacing a newer saved answer revision", async () => {
+    examFindById.mockReturnValue({
+      select: vi.fn().mockResolvedValue(activeExam),
+    });
+    submissionFindOneAndUpdate.mockResolvedValueOnce(null);
+    submissionFindOne.mockResolvedValueOnce({
+      status: "in-progress",
+      sessionEndsAt: new Date(Date.now() + 60_000),
+      answerRevision: 2,
+    });
+
+    await expect(invokeAutosave()).rejects.toMatchObject({ statusCode: 409 });
+    expect(submissionFindOneAndUpdate).toHaveBeenCalledOnce();
+    expect(submissionFindOne).toHaveBeenCalledWith({ examId, studentId });
   });
 });
