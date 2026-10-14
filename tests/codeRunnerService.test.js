@@ -52,7 +52,7 @@ describe("code runner sandbox", () => {
     });
     expect(options.HostConfig.Tmpfs["/tmp"]).toContain("nosuid,nodev");
     expect(options.Cmd.join(" ")).toContain("cHJpbnQoNDIp");
-    expect(result).toMatchObject({ ok: true, output: "42", exitCode: 0 });
+    expect(result).toMatchObject({ ok: true, stdout: "42", stderr: "", output: "42", exitCode: 0 });
     expect(container.remove).toHaveBeenCalledWith({ force: true });
   });
 
@@ -61,6 +61,14 @@ describe("code runner sandbox", () => {
     const result = await runCode("python", "print(42)", "x".repeat(20_001), { docker });
     expect(result.ok).toBe(false);
     expect(docker.createContainer).not.toHaveBeenCalled();
+  });
+
+  it("redirects standard input to the compiled program, not the compiler", async () => {
+    const { docker } = createDockerHarness();
+    await runCode("c", "int main(void) { return 0; }", "student input\n", { docker });
+    const shell = docker.createContainer.mock.calls[0][0].Cmd.join(" ");
+    expect(shell).toContain("gcc main.c -o app && ./app < /tmp/run/stdin.txt");
+    expect(shell).not.toContain("gcc main.c -o app < /tmp/run/stdin.txt");
   });
 
   it("throws 503 AppError when Docker socket is missing or daemon is unreachable", async () => {
@@ -107,7 +115,8 @@ describe("code runner sandbox", () => {
       const result = await runCode("python", "while True: pass", "", { docker, timeoutMs: 20 });
       expect(result.timedOut).toBe(true);
       expect(result.ok).toBe(false);
-      expect(result.output).toContain("[Execution timed out");
+      expect(result.stderr).toContain("[Execution timed out");
+      expect(result.output).toBe("partial output");
       expect(container.remove).toHaveBeenCalledWith({ force: true });
     } finally {
       process.env.CODE_RUNNER_TIMEOUT_MS = originalTimeout;

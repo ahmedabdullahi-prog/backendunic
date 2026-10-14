@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   assertStudentCanAccessExam: vi.fn(),
   acquireSession: vi.fn(),
   execCommand: vi.fn(),
+  execCommandWithStatus: vi.fn(),
   stopSession: vi.fn(),
   validateTasks: vi.fn(),
   getActiveSessions: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock("../services/examEligibility.service.js", () => ({
 vi.mock("../services/DockerService.js", () => ({
   acquireSession: mocks.acquireSession,
   execCommand: mocks.execCommand,
+  execCommandWithStatus: mocks.execCommandWithStatus,
   stopSession: mocks.stopSession,
   stopStudentSessions: vi.fn(),
   stopExamSessions: vi.fn(),
@@ -132,6 +134,27 @@ describe("browser Linux lab authorization", () => {
       body: { sessionId: "terminal-1", command: "cat answers.txt" },
     })).rejects.toMatchObject({ statusCode: 403 });
     expect(mocks.execCommand).not.toHaveBeenCalled();
+    expect(mocks.execCommandWithStatus).not.toHaveBeenCalled();
+  });
+
+  it("returns real command streams, exit status, and the persistent working directory", async () => {
+    mocks.execCommandWithStatus.mockResolvedValue({
+      stdout: "answer\n",
+      stderr: "warning\n",
+      output: "answer\nwarning\n",
+      exitCode: 2,
+      cwd: "/home/student/projects",
+    });
+    const response = await invoke(runTerminalCommand, {
+      user: student,
+      body: { sessionId: "terminal-1", command: "python3 bad.py" },
+    });
+    expect(response.body.data).toMatchObject({
+      stdout: "answer\n",
+      stderr: "warning\n",
+      exitCode: 2,
+      cwd: "/home/student/projects",
+    });
   });
 
   it("uses question-owned validation commands, not client-supplied commands", async () => {

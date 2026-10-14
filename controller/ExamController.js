@@ -1050,7 +1050,7 @@ export const autosaveExam = catchAsync(async (req, res) => {
     data: { answerRevision: saved.answerRevision || clientRevision || 0 },
   });
 });
-// Device heartbeats report status only; only camera snapshots are retained.
+// Device heartbeats report presence status only. Media payloads are never accepted.
 export const proctorHeartbeat = catchAsync(async (req, res) => {
   const { examId } = req.params;
   const studentId = req.user._id;
@@ -1060,14 +1060,10 @@ export const proctorHeartbeat = catchAsync(async (req, res) => {
   const hasMicrophoneStatus = isRecord && Object.hasOwn(input, "microphoneOk");
   if (
     !isRecord ||
-    Object.keys(input).some((key) => !["cameraOk", "microphoneOk", "snapshot", "note"].includes(key)) ||
+    Object.keys(input).some((key) => !["cameraOk", "microphoneOk", "note"].includes(key)) ||
     (!hasCameraStatus && !hasMicrophoneStatus) ||
     (hasCameraStatus && typeof input.cameraOk !== "boolean") ||
     (hasMicrophoneStatus && typeof input.microphoneOk !== "boolean") ||
-    (input.snapshot !== undefined &&
-      (typeof input.snapshot !== "string" ||
-        input.snapshot.length > 380_000 ||
-        !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/i.test(input.snapshot))) ||
     (input.note !== undefined &&
       ![
         "camera_lost",
@@ -1080,7 +1076,7 @@ export const proctorHeartbeat = catchAsync(async (req, res) => {
   ) {
     throw new AppError("Proctoring device status update is invalid.", 400);
   }
-  const { cameraOk, microphoneOk, snapshot, note } = input;
+  const { cameraOk, microphoneOk, note } = input;
 
   const exam = await Exam.findById(examId)
     .select("+sebConfigKey")
@@ -1091,8 +1087,7 @@ export const proctorHeartbeat = catchAsync(async (req, res) => {
     (!exam.security?.cameraRequired && hasCameraStatus) ||
     (!exam.security?.microphoneRequired && hasMicrophoneStatus) ||
     (exam.security?.cameraRequired && !hasCameraStatus) ||
-    (exam.security?.microphoneRequired && !hasMicrophoneStatus) ||
-    (snapshot !== undefined && !exam.security?.cameraRequired)
+    (exam.security?.microphoneRequired && !hasMicrophoneStatus)
   ) {
     throw new AppError("Proctoring device status does not match this exam's policy.", 403);
   }
@@ -1109,10 +1104,6 @@ export const proctorHeartbeat = catchAsync(async (req, res) => {
   if (hasCameraStatus) submission.proctoring.cameraOk = cameraOk;
   if (hasMicrophoneStatus) submission.proctoring.microphoneOk = microphoneOk;
   submission.proctoring.lastHeartbeat = new Date();
-  if (typeof snapshot === "string") {
-    submission.proctoring.lastSnapshot = snapshot;
-    submission.proctoring.snapshotAt = new Date();
-  }
   if ((hasCameraStatus && !cameraOk) || (hasMicrophoneStatus && !microphoneOk)) {
     submission.cheatingLogs.push({
       action: note || (hasCameraStatus && !cameraOk ? "camera_lost" : "microphone_lost"),
@@ -1158,8 +1149,6 @@ export const getExamLiveMonitor = catchAsync(async (req, res) => {
       microphoneOk: Boolean(s.proctoring?.microphoneOk) && online,
       online,
       lastHeartbeat: s.proctoring?.lastHeartbeat || null,
-      snapshotAt: s.proctoring?.snapshotAt || null,
-      lastSnapshot: s.proctoring?.lastSnapshot || null,
       violationCount: s.cheatingLogs?.length || 0,
       recentViolations: (s.cheatingLogs || []).slice(-5).reverse(),
     };

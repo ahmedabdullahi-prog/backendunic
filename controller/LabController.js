@@ -23,6 +23,7 @@ import {
 import {
   acquireSession,
   execCommand,
+  execCommandWithStatus,
   stopSession,
   validateTasks,
   getActiveSessions,
@@ -129,10 +130,10 @@ export const runTerminalCommand = catchAsync(async (req, res) => {
   }
 
   try {
-    const output = await execCommand(sessionId, command);
+    const result = await execCommandWithStatus(sessionId, command);
     res.status(200).json({
       status: "success",
-      data: { output: output || "", clear: false },
+      data: { ...result, output: result.output || "", clear: false },
     });
   } catch (err) {
     if (err.message === "Session not found") throw new AppError("Terminal session expired. Please refresh.", 410);
@@ -223,7 +224,9 @@ export const executeCode = catchAsync(async (req, res) => {
 
   try {
     // 1. Python execution via Azure Container Apps Dynamic Sessions pool
-    if (language === "python" && isAzureSessionsConfigured()) {
+    // Dynamic Sessions accepts code but not a separate stdin stream. When a
+    // question supplies stdin, route through the execution service that does.
+    if (language === "python" && isAzureSessionsConfigured() && !stdin) {
       try {
         // Enforce state isolation: use explicit session ID if requested by caller,
         // otherwise generate a unique per-execution ID (${studentId}-${uuid})
@@ -268,6 +271,6 @@ export const executeCode = catchAsync(async (req, res) => {
     // Execution failures (bad code, compile errors, etc.) are still a
     // "successful" API call — they come back as ok:false with the error
     // text so the frontend can show it in the console panel, not a 500.
-    res.status(200).json({ status: "success", data: { ok: false, output: err.message, exitCode: -1, executionTime: 0 } });
+    res.status(200).json({ status: "success", data: { ok: false, stdout: "", stderr: err.message, output: "", exitCode: -1, executionTime: 0 } });
   }
 });

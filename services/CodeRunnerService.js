@@ -53,17 +53,17 @@ export const LANGUAGE_CONFIG = {
   },
   c: {
     filename: "main.c",
-    run: "gcc main.c -o app 2>&1 && ./app",
+    run: "gcc main.c -o app && ./app",
   },
   cpp: {
     filename: "main.cpp",
-    run: "g++ main.cpp -o app 2>&1 && ./app",
+    run: "g++ main.cpp -o app && ./app",
   },
   csharp: {
     filename: "Program.cs",
     // mcs (Mono C# compiler) is the most commonly available option in slim
     // sandbox images. Swap for `dotnet run` if your image uses the SDK instead.
-    run: "mcs Program.cs -out:Program.exe 2>&1 && mono Program.exe",
+    run: "mcs Program.cs -out:Program.exe && mono Program.exe",
   },
 };
 
@@ -86,7 +86,7 @@ export function validateCodeRequest(language, code) {
 /**
  * Run student code once, inside a fresh, network-less, resource-capped
  * container, and return captured output.
- * @returns {Promise<{ok: boolean, output: string}>}
+ * @returns {Promise<{ok: boolean, stdout: string, stderr: string, output: string}>}
  */
 export const runCode = async (language, code, stdin = "", options = {}) => {
   const config = LANGUAGE_CONFIG[language];
@@ -119,14 +119,19 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
   const stdinSetup = stdinB64
     ? `echo '${stdinB64}' | base64 -d > /tmp/run/stdin.txt && `
     : "";
-  const runWithStdin = stdinB64
-    ? config.run.replace(/^(\S+)/, "$1 < /tmp/run/stdin.txt")
-    : config.run;
+  let runWithStdin = config.run;
+  if (stdinB64) {
+    // For compiled languages, stdin belongs to the executable after `&&`,
+    // not to the compiler. Interpreted commands receive it directly.
+    runWithStdin = config.run.includes("&&")
+      ? config.run.replace(/&&\s*([^&]+)$/, "&& $1 < /tmp/run/stdin.txt")
+      : `${config.run} < /tmp/run/stdin.txt`;
+  }
   const script =
     `mkdir -p ${runDir} && cd ${runDir} && ` +
     `echo '${b64}' | base64 -d > ${config.filename} && ` +
     stdinSetup +
-    `(${runWithStdin}) 2>&1`;
+    runWithStdin;
 
   let container;
   try {
@@ -167,8 +172,10 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
     throw err;
   }
 
-  let output = "";
+  let stdout = "";
+  let stderr = "";
   let timedOut = false;
+  const timeoutMs = options.timeoutMs ?? Number(process.env.CODE_RUNNER_TIMEOUT_MS || TIMEOUT_MS);
   let exitCode = 0;
   const startTime = Date.now();
 
@@ -187,7 +194,6 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
       throw startErr;
     }
 
-    const timeoutMs = options.timeoutMs ?? Number(process.env.CODE_RUNNER_TIMEOUT_MS || TIMEOUT_MS);
     let timer;
     const waitPromise = container.wait();
     const timeoutPromise = new Promise((_, reject) => {
@@ -212,7 +218,7 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
     }
 
     const logBuffer = await container.logs({ stdout: true, stderr: true, follow: false });
-    output = demuxLogs(logBuffer);
+    ({ stdout, stderr } = demuxLogs(logBuffer));
   } finally {
     if (container) {
       try {
@@ -228,31 +234,35 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
   if (timedOut) {
     return {
       ok: false,
-      output: (output || "") + "\n[Execution timed out after 10s]",
+      stdout,
+      stderr: `${stderr}${stderr ? "\n" : ""}[Execution timed out after ${timeoutMs}ms]`,
+      output: stdout,
       exitCode: -1,
       executionTime,
       timedOut: true,
     };
   }
 
-  if (output.length > MAX_OUTPUT_CHARS) {
-    output = output.slice(0, MAX_OUTPUT_CHARS) + "\n... [output truncated]";
-  }
+  if (stdout.length > MAX_OUTPUT_CHARS) stdout = stdout.slice(0, MAX_OUTPUT_CHARS) + "\n... [output truncated]";
+  if (stderr.length > MAX_OUTPUT_CHARS) stderr = stderr.slice(0, MAX_OUTPUT_CHARS) + "\n... [output truncated]";
 
   // Return empty string when there is no output — never fake "(no output)".
-  return { ok: exitCode === 0, output, exitCode, executionTime };
+  return { ok: exitCode === 0, stdout, stderr, output: stdout, exitCode, executionTime };
 }
 
 // Docker multiplexes stdout/stderr with an 8-byte header per frame when
 // Tty: false — same demux logic as DockerService.js's execQuiet().
-function demuxLogs(buffer) {
+export function demuxLogs(buffer) {
   let i = 0;
-  let out = "";
+  let stdout = "";
+  let stderr = "";
   while (i < buffer.length) {
     if (i + 8 > buffer.length) break;
     const size = buffer.readUInt32BE(i + 4);
-    out += buffer.slice(i + 8, i + 8 + size).toString("utf8");
+    const chunk = buffer.slice(i + 8, i + 8 + size).toString("utf8");
+    if (buffer[i] === 2) stderr += chunk;
+    else stdout += chunk;
     i += 8 + size;
   }
-  return out;
+  return { stdout, stderr };
 }

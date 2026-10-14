@@ -168,6 +168,7 @@ export async function createSession(studentId, examId) {
     studentId: String(studentId),
     examId:    String(examId),
     createdAt: Date.now(),
+    cwd: "/home/student",
   });
 
   // Auto-cleanup after TTL
@@ -181,19 +182,25 @@ export async function createSession(studentId, examId) {
 
 // ─── Run a command in the container and return stdout ───────────────────────
 export async function execCommand(sessionId, command) {
+  const result = await execCommandWithStatus(sessionId, command);
+  return result.output;
+}
+
+export async function execCommandWithStatus(sessionId, command) {
   const session = sessions.get(sessionId);
   if (!session) throw new Error("Session not found");
-
-  const { container } = session;
-
-  const output = await Promise.race([
-    execQuiet(container, ["bash", "-lc", command], "/home/student", "student"),
-    new Promise((_, reject) =>
-      setTimeout(() => reject(new Error("Command timed out (10s)")), 10_000)
-    ),
+  const marker = `__UNICORE_CWD_${uuidv4()}__`;
+  const wrapped = `${command}\n__uc_status=$?; printf '\\n%s%s\\n' '${marker}' "$PWD"; exit "$__uc_status"`;
+  const result = await Promise.race([
+    execQuiet(session.container, ["bash", "-lc", wrapped], session.cwd, "student"),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("Command timed out (10s)")), 10_000)),
   ]);
-
-  return output;
+  const match = result.stdout.match(new RegExp(`(?:^|\\n)${marker}([^\\r\\n]+)\\r?\\n?$`));
+  if (match) {
+    session.cwd = match[1];
+    result.stdout = result.stdout.slice(0, match.index).replace(/\n$/, "");
+  }
+  return { ...result, output: `${result.stdout}${result.stderr}`, cwd: session.cwd };
 }
 
 export function getSessionMetadata(sessionId) {
@@ -302,15 +309,22 @@ async function execQuiet(container, cmd, workingDir = "/", user = "root") {
     stream.on("end",   () => {
       // Docker multiplexes stdout/stderr with an 8-byte header per frame
       let i = 0;
-      let output = "";
+      let stdout = "";
+      let stderr = "";
       const buf  = Buffer.concat(chunks);
       while (i < buf.length) {
         if (i + 8 > buf.length) break;
         const size = buf.readUInt32BE(i + 4);
-        output += buf.slice(i + 8, i + 8 + size).toString("utf8");
+        const chunk = buf.slice(i + 8, i + 8 + size).toString("utf8");
+        if (buf[i] === 2) stderr += chunk;
+        else stdout += chunk;
         i += 8 + size;
       }
-      resolve(output);
+      exec.inspect().then((state) => resolve({
+        stdout,
+        stderr,
+        exitCode: state.ExitCode ?? 0,
+      }), reject);
     });
   });
 }

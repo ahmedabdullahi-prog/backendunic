@@ -93,13 +93,11 @@ const submissionSchema = new mongoose.Schema(
       },
     ],
 
-    // ── Practical camera proctoring (snapshots for lecturer review) ───────────
+    // ── Device-presence proctoring (media content is not retained) ──────────
     proctoring: {
       cameraOk:       { type: Boolean, default: false },
       microphoneOk:   { type: Boolean, default: false },
       lastHeartbeat:  { type: Date, default: null },
-      lastSnapshot:   { type: String, default: null }, // data URL (latest only)
-      snapshotAt:     { type: Date, default: null },
     },
 
     // ── Exit/Fault tracking (3 strikes = exam ends) ───────────────────────────
