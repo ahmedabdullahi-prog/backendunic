@@ -60,7 +60,13 @@ function studentExamSummary(exam, submission, now) {
   return {
     id: String(exam._id),
     title: exam.title,
+    description: exam.description || exam.instructions || "",
     instructions: exam.instructions || "",
+    courseName: exam.classId?.courseId?.title || "",
+    courseCode: exam.classId?.courseId?.courseCode || "",
+    classCode: exam.classId?.classCode || "",
+    section: exam.classId?.section || "",
+    teacherName: exam.classId?.teacherId?.userId?.name || "",
     availableFrom: new Date(exam.availableFrom).toISOString(),
     availableUntil: new Date(exam.availableUntil).toISOString(),
     duration: exam.timeLimit,
@@ -72,6 +78,7 @@ function studentExamSummary(exam, submission, now) {
     sebRequired: Boolean(exam.security?.sebRequired),
     attemptStatus: submission?.status || null,
     sessionEndsAt: submission?.sessionEndsAt?.toISOString?.() || null,
+    resultsAvailable: submission?.resultsVisible === true,
     security: {
       sebRequired: Boolean(exam.security?.sebRequired),
       fullscreenRequired: Boolean(exam.security?.fullscreenRequired),
@@ -95,12 +102,24 @@ async function findStudentExams(user) {
   const classes = await Class.find({ status: "active" }).select("_id").lean();
   if (classes.length === 0) return [];
 
+  const classPopulate = {
+    path: "classId",
+    select: "status classCode section courseId teacherId",
+    populate: [
+      { path: "courseId", select: "title courseCode" },
+      {
+        path: "teacherId",
+        select: "userId",
+        populate: { path: "userId", select: "name" },
+      },
+    ],
+  };
   const exams = await Exam.find({
     classId: { $in: classes.map((classRecord) => classRecord._id) },
     status: { $ne: "draft" },
   }).sort({ availableFrom: 1 }).select(
-    "title instructions classId availableFrom availableUntil timeLimit status security",
-  );
+    "title description instructions classId availableFrom availableUntil timeLimit status security",
+  ).populate(classPopulate);
   await syncExamStatuses(exams);
   const visibleExams = exams.filter((exam) => STUDENT_VISIBLE_EXAM_STATUSES.has(exam.status));
   if (visibleExams.length === 0) return [];
@@ -108,7 +127,7 @@ async function findStudentExams(user) {
   const submissions = await Submission.find({
     studentId: user._id,
     examId: { $in: visibleExams.map((exam) => exam._id) },
-  }).select("examId status sessionEndsAt").lean();
+  }).select("examId status sessionEndsAt resultsVisible").lean();
   const submissionByExamId = new Map(
     submissions.map((submission) => [String(submission.examId), submission]),
   );
@@ -133,10 +152,18 @@ export const getStudentExamDetails = catchAsync(async (req, res) => {
     throw new AppError("Invalid exam id.", 400);
   }
 
-  const exam = await Exam.findById(req.params.examId).populate(
-    "classId",
-    "status",
-  );
+  const exam = await Exam.findById(req.params.examId).populate({
+    path: "classId",
+    select: "status classCode section courseId teacherId",
+    populate: [
+      { path: "courseId", select: "title courseCode" },
+      {
+        path: "teacherId",
+        select: "userId",
+        populate: { path: "userId", select: "name" },
+      },
+    ],
+  });
   if (!exam) throw new AppError("Exam not found.", 404);
   await assertStudentCanAccessExam(req.user, exam);
   await syncSingleExamStatus(exam);
@@ -147,7 +174,7 @@ export const getStudentExamDetails = catchAsync(async (req, res) => {
   const submission = await Submission.findOne({
     examId: exam._id,
     studentId: req.user._id,
-  }).select("status sessionEndsAt").lean();
+  }).select("status sessionEndsAt resultsVisible").lean();
   const details = studentExamSummary(exam, submission, new Date());
   res.set("Cache-Control", "no-store");
   res.status(200).json({

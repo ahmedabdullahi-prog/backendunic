@@ -59,6 +59,7 @@ const submission = {
 function invoke(req, handler = proctorHeartbeat) {
   return new Promise((resolve, reject) => {
     const res = {
+      set: vi.fn(),
       status: (statusCode) => ({
         json: (body) => resolve({ statusCode, body }),
       }),

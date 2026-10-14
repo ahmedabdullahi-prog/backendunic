@@ -40,6 +40,7 @@ const exam = {
   availableFrom: new Date(Date.now() - 60_000),
   availableUntil: new Date(Date.now() + 3_600_000),
   timeLimit: 45,
+  token: "MIDTERM-2026",
   status: "active",
   classId: { status: "active" },
   security: { sebRequired: false, browserLock: false },
@@ -73,7 +74,9 @@ describe("authenticated browser exam launch tokens", () => {
   });
 
   it("issues a short-lived unpredictable token bound to the student and exam", async () => {
-    const result = await invoke(createBrowserExamLaunchToken);
+    const result = await invoke(createBrowserExamLaunchToken, {
+      body: { token: "midterm-2026" },
+    });
     const stored = mocks.tokenCreate.mock.calls[0][0];
 
     expect(result.statusCode).toBe(201);
@@ -95,24 +98,36 @@ describe("authenticated browser exam launch tokens", () => {
   it("rejects inactive student accounts before issuing a token", async () => {
     await expect(invoke(createBrowserExamLaunchToken, {
       user: { ...student, status: "suspended" },
+      body: { token: "MIDTERM-2026" },
     })).rejects.toMatchObject({ statusCode: 403 });
     expect(mocks.tokenCreate).not.toHaveBeenCalled();
   });
 
   it("rejects exams unavailable under explicit managed-browser or SEB policy", async () => {
     exam.security.browserLock = true;
-    await expect(invoke(createBrowserExamLaunchToken)).rejects.toMatchObject({
+    await expect(invoke(createBrowserExamLaunchToken, {
+      body: { token: "MIDTERM-2026" },
+    })).rejects.toMatchObject({
       statusCode: 428,
     });
     expect(mocks.tokenCreate).not.toHaveBeenCalled();
 
     exam.security.browserLock = false;
     exam.security.sebRequired = true;
-    await expect(invoke(createBrowserExamLaunchToken)).rejects.toMatchObject({
+    await expect(invoke(createBrowserExamLaunchToken, {
+      body: { token: "MIDTERM-2026" },
+    })).rejects.toMatchObject({
       statusCode: 428,
     });
     expect(mocks.tokenCreate).not.toHaveBeenCalled();
     exam.security.sebRequired = false;
+  });
+
+  it("requires the exam's human access token before issuing a browser launch token", async () => {
+    await expect(invoke(createBrowserExamLaunchToken, {
+      body: { token: "WRONG-EXAM" },
+    })).rejects.toMatchObject({ statusCode: 403 });
+    expect(mocks.tokenCreate).not.toHaveBeenCalled();
   });
 
   it("redeems once and binds redemption to the authenticated student", async () => {
