@@ -1,4 +1,7 @@
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import rateLimit from "express-rate-limit";
+import { getRateLimitIpKey } from "../utils/rateLimitIp.js";
+
+const ipKey = (req) => getRateLimitIpKey(req);
 
 export const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
@@ -9,6 +12,7 @@ export const loginLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: ipKey,
 });
 
 export const registerLimiter = rateLimit({
@@ -20,6 +24,7 @@ export const registerLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: ipKey,
 });
 
 export const passwordResetLimiter = rateLimit({
@@ -31,6 +36,7 @@ export const passwordResetLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: ipKey,
 });
 
 export const verificationLimiter = rateLimit({
@@ -42,6 +48,7 @@ export const verificationLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: ipKey,
 });
 
 export const examLaunchTokenIssueLimiter = rateLimit({
@@ -53,13 +60,14 @@ export const examLaunchTokenIssueLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: ipKey,
 });
 
 export const examLaunchTokenIssueUserLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 5,
   keyGenerator: (req) =>
-    req.user?._id?.toString() || req.user?.id?.toString() || ipKeyGenerator(req.ip),
+    req.user?._id?.toString() || req.user?.id?.toString() || ipKey(req),
   message: {
     success: false,
     message: "Too many exam launch requests. Please try again later.",
@@ -77,6 +85,7 @@ export const examLaunchTokenRedeemLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: ipKey,
 });
 
 export const examTokenValidationLimiter = rateLimit({
@@ -88,13 +97,14 @@ export const examTokenValidationLimiter = rateLimit({
   },
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: ipKey,
 });
 
 export const examCodeRunLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 30,
   keyGenerator: (req) =>
-    `${req.user?._id?.toString() || req.user?.id?.toString() || "anonymous"}:${ipKeyGenerator(req.ip)}`,
+    `${req.user?._id?.toString() || req.user?.id?.toString() || "anonymous"}:${ipKey(req)}`,
   message: {
     success: false,
     message: "Too many code runs. Please wait a moment before trying again.",
@@ -107,7 +117,7 @@ export const examProctorHeartbeatLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 10,
   keyGenerator: (req) =>
-    `${req.user?._id?.toString() || req.user?.id?.toString() || "anonymous"}:${ipKeyGenerator(req.ip)}`,
+    `${req.user?._id?.toString() || req.user?.id?.toString() || "anonymous"}:${ipKey(req)}`,
   message: {
     success: false,
     message: "Too many proctoring updates. Please wait before trying again.",

@@ -3,6 +3,7 @@ import express from "express";
 import { protect } from "../middleware/AuthMiddleware.js";
 import { protectTeacher } from "../middleware/ProtectTeacher.js";
 import { requirePermission } from "../middleware/Rbac.js";
+import { requireLinuxTerminalEnabled } from "../utils/linuxTerminal.js";
 import {
   executeCode,
   startTerminal,
@@ -20,10 +21,10 @@ labRoutes.post("/code/run", protect, requirePermission("lab.access"), executeCod
 
 // Terminal (Docker) lifecycle — same gate, since this is the same "practice
 // or take an exam" capability, just via a shell instead of a Run button.
-labRoutes.post("/terminal/start",    protect, requirePermission("lab.access"), startTerminal);
-labRoutes.post("/terminal/exec",     protect, requirePermission("lab.access"), runTerminalCommand);
-labRoutes.post("/terminal/stop",     protect, requirePermission("lab.access"), stopTerminal);
-labRoutes.post("/terminal/validate", protect, requirePermission("lab.access"), validateLabTasks);   // called on submit
+labRoutes.post("/terminal/start",    requireLinuxTerminalEnabled, protect, requirePermission("lab.access"), startTerminal);
+labRoutes.post("/terminal/exec",     requireLinuxTerminalEnabled, protect, requirePermission("lab.access"), runTerminalCommand);
+labRoutes.post("/terminal/stop",     requireLinuxTerminalEnabled, protect, requirePermission("lab.access"), stopTerminal);
+labRoutes.post("/terminal/validate", requireLinuxTerminalEnabled, protect, requirePermission("lab.access"), validateLabTasks);
 
 // Admin / teacher monitoring — requires lab.manage, not just "is a teacher",
 // so this can be revoked per-role from the admin UI without touching code.

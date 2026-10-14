@@ -56,6 +56,12 @@ docker image inspect exam-sandbox:latest
 docker info
 ```
 
+Linux Terminal is disabled unless `ENABLE_LINUX_TERMINAL=true` is explicitly
+set for the backend. To expose its UI after restoring the sandbox, also build
+the frontend with `VITE_ENABLE_LINUX_TERMINAL=true`. Both settings default to
+disabled; this flag does not affect Code Runner or its configured execution
+service.
+
 The backend reports the sandbox as unavailable if Docker cannot be reached or
 the image is missing; it does not substitute a generic Ubuntu image that lacks
 the lab's required tools. Docker daemon access grants broad host-level
