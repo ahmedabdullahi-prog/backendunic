@@ -22,6 +22,7 @@ const otherStudentId = "507f1f77bcf86cd799439032";
 const submissionId = "507f1f77bcf86cd799439033";
 const examId = "507f1f77bcf86cd799439034";
 const questionId = "507f1f77bcf86cd799439035";
+const designQuestionId = "507f1f77bcf86cd799439038";
 
 function invoke(userId) {
   return new Promise((resolve, reject) => {
@@ -47,7 +48,17 @@ function setDetailSubmission(result) {
 describe("published student result access", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("returns the immutable design and feedback only for the authenticated student's published result", async () => {
+  it("returns submitted source and immutable design only for the authenticated student's published result", async () => {
+    const submittedCode = {
+      langId: "javascript",
+      code: "function start() { return true; }",
+      codes: {
+        "index.html": "<main>Submitted HTML</main>",
+        "theme.css": "main { color: red; }",
+        "script.js": "function start() { return true; }",
+      },
+    };
+    const legacyHtml = "&lt;h1&gt;Legacy&lt;/h1&gt;";
     const designSnapshot = {
       width: 900,
       height: 700,
@@ -63,6 +74,18 @@ describe("published student result access", () => {
       publishedAt: new Date(),
       answers: [{
         questionId,
+        type: "lab",
+        answer: submittedCode,
+        autoScore: 0,
+        finalScore: 0,
+      }, {
+        questionId: "507f1f77bcf86cd799439037",
+        type: "labhtml",
+        answer: legacyHtml,
+        autoScore: 0,
+        finalScore: 0,
+      }, {
+        questionId: designQuestionId,
         type: "design_lab",
         answer: { designId: "507f1f77bcf86cd799439036" },
         designSnapshot,
@@ -78,6 +101,16 @@ describe("published student result access", () => {
         duration: 30,
         questions: [{
           _id: questionId,
+          type: "lab",
+          question: "Build a website",
+          marks: 5,
+        }, {
+          _id: "507f1f77bcf86cd799439037",
+          type: "labhtml",
+          question: "Legacy HTML",
+          marks: 5,
+        }, {
+          _id: designQuestionId,
           type: "design_lab",
           question: "Create a poster",
           marks: 5,
@@ -92,10 +125,12 @@ describe("published student result access", () => {
       resultsVisible: true,
       status: "published",
     });
-    expect(response.data.submission.answers[0].designSnapshot).toEqual(designSnapshot);
-    expect(response.data.submission.answers[0].teacherFeedback).toBe("Strong poster.");
-    expect(response.data.submission.answers[0]).not.toHaveProperty("privateNotes");
-    expect(response.data.submission.answers[0]).not.toHaveProperty("aiSuggestions");
+    expect(response.data.submission.answers[0].studentAnswer).toEqual(submittedCode);
+    expect(response.data.submission.answers[1].studentAnswer).toBe(legacyHtml);
+    expect(response.data.submission.answers[2].designSnapshot).toEqual(designSnapshot);
+    expect(response.data.submission.answers[2].teacherFeedback).toBe("Strong poster.");
+    expect(response.data.submission.answers[2]).not.toHaveProperty("privateNotes");
+    expect(response.data.submission.answers[2]).not.toHaveProperty("aiSuggestions");
   });
 
   it("does not return a published submission belonging to another student", async () => {
