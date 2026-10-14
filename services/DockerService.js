@@ -1,7 +1,25 @@
 // backend/services/DockerService.js
 import Docker from "dockerode";
 import { v4 as uuidv4 } from "uuid";
-const docker = new Docker();
+import { AppError } from "../utils/AppError.js";
+
+function createDockerClient() {
+  const dockerHost = process.env.DOCKER_HOST;
+  if (dockerHost?.startsWith("unix://")) {
+    return new Docker({ socketPath: dockerHost.slice("unix://".length) });
+  }
+  if (dockerHost) {
+    const url = new URL(dockerHost.replace(/^tcp:/i, "http:"));
+    return new Docker({
+      host: url.hostname,
+      port: Number(url.port) || 2375,
+      protocol: url.protocol.replace(":", ""),
+    });
+  }
+  return new Docker({ socketPath: process.env.DOCKER_SOCKET_PATH || "/var/run/docker.sock" });
+}
+
+const docker = createDockerClient();
 const sessions = new Map();
 
 const CONTAINER_IMAGE = "exam-sandbox:latest";
@@ -73,7 +91,7 @@ export async function acquireSession(studentId, examId) {
 // resolved to "ubuntu:22.04" — your custom Dockerfile (with python3, gcc, node…)
 // was NEVER used. This module-level variable is set by ensureSandboxImage()
 // and then read by createSession().
-export let resolvedImage = "ubuntu:22.04"; // safe default until ensureSandboxImage() runs
+export let resolvedImage = null;
 
 // ─── Ensure the sandbox image exists + start pool ───────────────────────────
 export async function ensureSandboxImage() {
@@ -81,17 +99,14 @@ export async function ensureSandboxImage() {
     await docker.getImage(CONTAINER_IMAGE).inspect();
     resolvedImage = CONTAINER_IMAGE; // ✅ custom image found — use it
     console.log(`[DockerService] Image ${CONTAINER_IMAGE} ready.`);
-  } catch {
-    console.log(
-      `[DockerService] Image ${CONTAINER_IMAGE} not found — pulling ubuntu:22.04 as fallback.`
-    );
-    await new Promise((resolve, reject) => {
-      docker.pull("ubuntu:22.04", (err, stream) => {
-        if (err) return reject(err);
-        docker.modem.followProgress(stream, err => (err ? reject(err) : resolve()));
-      });
-    });
-    resolvedImage = "ubuntu:22.04"; // fallback
+  } catch (error) {
+    resolvedImage = null;
+    if (error.statusCode === 404 || error.status === 404) {
+      throw new Error(
+        `${CONTAINER_IMAGE} is required for Linux and code labs. Build it with: docker build -t ${CONTAINER_IMAGE} -f Dockerfile.sandbox .`,
+      );
+    }
+    throw error;
   }
   // Pre-warm the container pool so students get instant (~0ms) sessions
   if (POOL_SIZE > 0) {
@@ -106,6 +121,20 @@ export async function ensureSandboxImage() {
 
 // ─── Create a container for a student ───────────────────────────────────────
 export async function createSession(studentId, examId) {
+  if (!resolvedImage) {
+    try {
+      await ensureSandboxImage();
+    } catch (error) {
+      console.error(`[DockerService] Sandbox initialization failed: ${error.message}`);
+      throw new AppError(
+        "The isolated lab sandbox is unavailable. Verify Docker daemon access and the exam-sandbox:latest image.",
+        503,
+      );
+    }
+    if (!resolvedImage) {
+      throw new AppError("The isolated lab image is unavailable. Contact your administrator.", 503);
+    }
+  }
   const sessionId = uuidv4();
 
   const container = await docker.createContainer({
@@ -132,36 +161,42 @@ export async function createSession(studentId, examId) {
       "TERM=xterm-256color",
       `STUDENT_ID=${studentId}`,
     ],
-    User: "root",
+    User: "student",
   });
 
-  await container.start();
+  try {
+    await container.start();
 
-  // Create student home directory + rich project structure
-  await execQuiet(container, [
-    "bash",
-    "-c",
-    [
-      "useradd -m student 2>/dev/null",
-      "chown -R student /home/student",
-      // Create standard exam project folders
-      "mkdir -p /home/student/projects/web",
-      "mkdir -p /home/student/projects/python",
-      "mkdir -p /home/student/projects/c",
-      "mkdir -p /home/student/projects/database",
-      "mkdir -p /home/student/scripts",
-      "mkdir -p /home/student/notes",
-      // Starter files so the student isn't staring at a blank shell
-      "echo '#!/bin/bash\\n# Your shell script here' > /home/student/scripts/run.sh",
-      "echo '# Your Python solution' > /home/student/projects/python/main.py",
-      "echo '<!-- Your HTML project -->' > /home/student/projects/web/index.html",
-      "echo '/* Your CSS */' > /home/student/projects/web/style.css",
-      "echo '#include <stdio.h>\\nint main() { return 0; }' > /home/student/projects/c/main.c",
-      // Make scripts executable
-      "chmod +x /home/student/scripts/run.sh",
-      "chown -R student /home/student",
-    ].join(" && "),
-  ]);
+    // The image already defines the student account; keep setup idempotent.
+    const setupResult = await execQuiet(container, [
+      "bash",
+      "-c",
+      [
+        "id -u student >/dev/null 2>&1 || useradd -m -s /bin/bash student",
+        "mkdir -p /home/student/projects/web /home/student/projects/python /home/student/projects/c /home/student/projects/database /home/student/scripts /home/student/notes",
+        "echo '#!/bin/bash\\n# Your shell script here' > /home/student/scripts/run.sh",
+        "echo '# Your Python solution' > /home/student/projects/python/main.py",
+        "echo '<!-- Your HTML project -->' > /home/student/projects/web/index.html",
+        "echo '/* Your CSS */' > /home/student/projects/web/style.css",
+        "echo '#include <stdio.h>\\nint main() { return 0; }' > /home/student/projects/c/main.c",
+        "chmod +x /home/student/scripts/run.sh",
+        "chown -R student:student /home/student",
+      ].join(" && "),
+    ]);
+    if (setupResult.exitCode !== 0) {
+      throw new AppError(
+        `Sandbox session setup failed: ${setupResult.stderr || setupResult.stdout || `exit ${setupResult.exitCode}`}`,
+        503,
+      );
+    }
+  } catch (error) {
+    try {
+      await container.remove({ force: true });
+    } catch (cleanupError) {
+      console.error(`[DockerService] Failed to remove incomplete container: ${cleanupError.message}`);
+    }
+    throw error;
+  }
 
   sessions.set(sessionId, {
     container,
@@ -191,16 +226,24 @@ export async function execCommandWithStatus(sessionId, command) {
   if (!session) throw new Error("Session not found");
   const marker = `__UNICORE_CWD_${uuidv4()}__`;
   const wrapped = `${command}\n__uc_status=$?; printf '\\n%s%s\\n' '${marker}' "$PWD"; exit "$__uc_status"`;
-  const result = await Promise.race([
-    execQuiet(session.container, ["bash", "-lc", wrapped], session.cwd, "student"),
-    new Promise((_, reject) => setTimeout(() => reject(new Error("Command timed out (10s)")), 10_000)),
-  ]);
+  const result = await execQuiet(
+    session.container,
+    ["timeout", "--signal=TERM", "--kill-after=1s", "10s", "bash", "-lc", wrapped],
+    session.cwd,
+    "student",
+  );
+  const timedOut = result.exitCode === 124 || result.exitCode === 137;
   const match = result.stdout.match(new RegExp(`(?:^|\\n)${marker}([^\\r\\n]+)\\r?\\n?$`));
   if (match) {
     session.cwd = match[1];
     result.stdout = result.stdout.slice(0, match.index).replace(/\n$/, "");
   }
-  return { ...result, output: `${result.stdout}${result.stderr}`, cwd: session.cwd };
+  return {
+    ...result,
+    timedOut,
+    output: `${result.stdout}${result.stderr}`,
+    cwd: session.cwd,
+  };
 }
 
 export function getSessionMetadata(sessionId) {
@@ -223,14 +266,16 @@ export async function validateTasks(sessionId, validationCommands) {
 
   for (const task of validationCommands) {
     try {
-      const output   = (await execCommand(sessionId, task.command)).trim();
+      const commandResult = await execCommandWithStatus(sessionId, task.command);
+      const output   = commandResult.output.trim();
       const expected = (task.expectedOutput || "").trim();
-      const passed   = expected === "" || output.includes(expected);
+      const passed   = !commandResult.timedOut && (expected === "" || output.includes(expected));
       results.push({
         command:  task.command,
         output,
         expected,
         passed,
+        timedOut: commandResult.timedOut,
         points: passed ? task.points : 0,
       });
     } catch (err) {

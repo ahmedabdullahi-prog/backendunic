@@ -1046,27 +1046,12 @@ export const autosaveExam = catchAsync(async (req, res) => {
   // real time (it fires every few seconds rather than only at entry/submit).
   assertSebIfRequired(exam, req);
 
-  const submission = await Submission.findOne({ examId, studentId });
-  if (!submission) {
-    throw new AppError("No active exam session found for this exam", 404);
-  }
-
-  if (submission.status !== "in-progress") {
-    throw new AppError("This exam has already been submitted", 403);
-  }
-
-  if (new Date(submission.sessionEndsAt) <= new Date()) {
-    await finalizeExpiredSubmission({ exam, submissionId: submission._id, examId, studentId });
-    throw new AppError("The exam deadline has passed. Saved answers were finalized.", 410);
-  }
-
   const normalizedAnswers = normalizeStudentExamAnswers(exam, answers);
   const autosaveFilter = {
-      _id: submission._id,
-      examId,
-      studentId,
-      status: "in-progress",
-      $expr: { $gt: ["$sessionEndsAt", "$$NOW"] },
+    examId,
+    studentId,
+    status: "in-progress",
+    $expr: { $gt: ["$sessionEndsAt", "$$NOW"] },
   };
   const update = { answers: normalizedAnswers };
   if (clientRevision !== undefined) {
@@ -1082,17 +1067,27 @@ export const autosaveExam = catchAsync(async (req, res) => {
     { returnDocument: "after", runValidators: true },
   );
   if (!saved) {
-    const latest = await Submission.findOne({ _id: submission._id, examId, studentId });
-    if (latest?.status === "in-progress") {
+    const latest = await Submission.findOne({ examId, studentId });
+    if (!latest) {
+      throw new AppError("No active exam session found for this exam", 404);
+    }
+    if (latest.status === "in-progress") {
+      if (new Date(latest.sessionEndsAt) <= new Date()) {
+        await finalizeExpiredSubmission({
+          exam,
+          submissionId: latest._id,
+          examId,
+          studentId,
+        });
+        throw new AppError("The exam deadline has passed. Saved answers were finalized.", 410);
+      }
       if (
         clientRevision !== undefined &&
-        latest.sessionEndsAt > new Date() &&
         latest.answerRevision >= clientRevision
       ) {
         throw new AppError("A newer answer update has already been saved.", 409);
       }
-      await finalizeExpiredSubmission({ exam, submissionId: submission._id, examId, studentId });
-      throw new AppError("The exam deadline has passed. Saved answers were finalized.", 410);
+      throw new AppError("The answer update could not be applied. Please retry.", 409);
     }
     throw new AppError("This exam has already been submitted", 403);
   }

@@ -163,6 +163,39 @@ describe("browser code execution authorization", () => {
       exitCode: 1,
       executionTime: 12,
       timedOut: true,
+      executionStatus: "timed_out",
+    });
+  });
+
+  it("normalizes Azure output into separate streams on the exam response", async () => {
+    isAzureSessionsConfigured.mockReturnValue(true);
+    runPythonInAzureSession.mockResolvedValueOnce({
+      ok: false,
+      stdout: "before error\n",
+      stderr: "ValueError: UNICORE_TEST_ERROR\n",
+      output: "before error\nValueError: UNICORE_TEST_ERROR\n",
+      exitCode: 1,
+      executionTime: 17,
+      serviceLatency: 24,
+      timedOut: false,
+      executionStatus: "failed",
+    });
+
+    const result = await invoke(request());
+
+    expect(runPythonInAzureSession).toHaveBeenCalledWith(
+      "student-1-507f1f77bcf86cd799439011-507f1f77bcf86cd799439012",
+      "print(42)",
+    );
+    expect(result.statusCode).toBe(200);
+    expect(result.body.data).toMatchObject({
+      ok: false,
+      stdout: "before error\n",
+      stderr: "ValueError: UNICORE_TEST_ERROR\n",
+      exitCode: 1,
+      executionTime: 17,
+      timedOut: false,
+      executionStatus: "failed",
     });
   });
 

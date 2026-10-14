@@ -118,7 +118,7 @@ function buildExecutionsUrl(sessionId) {
  * @param {object} [opts]
  * @param {number} [opts.timeoutMs]        - Override for request timeout (ms)
  * @param {number} [opts.maxOutputChars]   - Override for output truncation limit
- * @returns {Promise<{ok: boolean, output: string, exitCode: number, executionTime: number}>}
+ * @returns {Promise<{ok: boolean, stdout: string, stderr: string, output: string, exitCode: number, executionTime: number}>}
  */
 export async function runPythonInAzureSession(sessionId, code, opts = {}) {
   const timeoutMs = opts.timeoutMs ?? TIMEOUT_MS;
@@ -141,11 +141,11 @@ export async function runPythonInAzureSession(sessionId, code, opts = {}) {
   }
 
   // ── Token acquisition ───────────────────────────────────────────────────────
+  const startTime = Date.now();
   const token = await getAccessToken();
   const url = buildExecutionsUrl(sessionId);
 
   // ── HTTP request with timeout ───────────────────────────────────────────────
-  const startTime = Date.now();
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -170,10 +170,13 @@ export async function runPythonInAzureSession(sessionId, code, opts = {}) {
     if (err.name === "AbortError") {
       return {
         ok: false,
+        stdout: "",
+        stderr: `[Execution timed out after ${Math.round(timeoutMs / 1000)}s]`,
         output: `[Execution timed out after ${Math.round(timeoutMs / 1000)}s]`,
         exitCode: -1,
         executionTime,
         timedOut: true,
+        executionStatus: "timed_out",
       };
     }
     // Log without credentials
@@ -183,7 +186,7 @@ export async function runPythonInAzureSession(sessionId, code, opts = {}) {
     clearTimeout(timeoutHandle);
   }
 
-  const executionTime = Date.now() - startTime;
+  const serviceLatency = Date.now() - startTime;
 
   // ── Response handling ───────────────────────────────────────────────────────
   if (response.status === 401 || response.status === 403) {
@@ -210,31 +213,42 @@ export async function runPythonInAzureSession(sessionId, code, opts = {}) {
     throw new Error(`Code execution service error: ${detail}`);
   }
 
-  // ── Parse Azure response ────────────────────────────────────────────────────
-  // The response schema: { properties: { stdout, stderr, result, ... } }
-  const props = body?.properties ?? body ?? {};
+  // Azure's synchronous response places streams under `result`; preserve
+  // support for the older pool response shape that placed them under
+  // `properties`.
+  const envelope = body?.properties ?? body ?? {};
+  const props = envelope?.result && typeof envelope.result === "object"
+    ? envelope.result
+    : envelope;
   const stdout = String(props.stdout ?? "");
   const stderr = String(props.stderr ?? "");
-  const status = props.status ?? props.executionResult ?? "";
+  const status = envelope.status ?? props.status ?? props.executionStatus ?? "";
 
-  // Combine stdout + stderr the same way CodeRunnerService does
-  let output = stdout;
-  if (stderr && stderr.trim()) {
-    output = output ? `${output}\n${stderr}` : stderr;
-  }
-
-  // ── Output truncation ───────────────────────────────────────────────────────
-  if (output.length > maxOutputChars) {
-    output = output.slice(0, maxOutputChars) + "\n... [output truncated]";
-  }
+  const truncate = (value) => value.length > maxOutputChars
+    ? `${value.slice(0, maxOutputChars)}\n... [output truncated]`
+    : value;
+  const boundedStdout = truncate(stdout);
+  const boundedStderr = truncate(stderr);
+  const output = boundedStdout + (
+    boundedStderr
+      ? `${boundedStdout && !boundedStdout.endsWith("\n") ? "\n" : ""}${boundedStderr}`
+      : ""
+  );
 
   // Azure returns "succeeded" for successful executions; anything else is failure
   const succeeded = status === "succeeded" || status === "Succeeded";
 
   return {
     ok: succeeded,
+    stdout: boundedStdout,
+    stderr: boundedStderr,
     output,
     exitCode: succeeded ? 0 : 1,
-    executionTime,
+    executionTime: Number.isFinite(Number(props.executionTimeInMilliseconds))
+      ? Number(props.executionTimeInMilliseconds)
+      : serviceLatency,
+    serviceLatency,
+    timedOut: false,
+    executionStatus: succeeded ? "succeeded" : "failed",
   };
 }

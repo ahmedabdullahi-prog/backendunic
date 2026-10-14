@@ -65,7 +65,7 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
       question.sqlSchema || "",
       code,
     );
-  } else if (!preferLocalDocker && language === "python" && isAzureSessionsConfigured()) {
+  } else if (!preferLocalDocker && language === "python" && !stdin && isAzureSessionsConfigured()) {
     try {
       const sessionIdentifier = `${req.user._id}-${examId}-${questionId}`;
       result = await runPythonInAzureSession(sessionIdentifier, code);
@@ -142,6 +142,11 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
       exitCode: Number.isInteger(result.exitCode) ? result.exitCode : -1,
       executionTime: Number.isFinite(result.executionTime) ? result.executionTime : null,
       timedOut: Boolean(result.timedOut),
+      executionStatus: result.timedOut
+        ? "timed_out"
+        : result.ok
+          ? "succeeded"
+          : "failed",
     },
   });
 });

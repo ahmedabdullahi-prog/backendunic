@@ -206,16 +206,12 @@ try {
   }
   startReservationCron();
 
-  if (process.env.ENABLE_DOCKER_SANDBOX === "true") {
-    try {
-      await ensureSandboxImage();
-    } catch (dockerErr) {
-      console.warn("[DockerService] Sandbox image pre-warm skipped:", dockerErr.message);
-    }
-  } else if (process.env.EXECUTION_SERVER_URL) {
-    console.log("Docker sandbox disabled on this backend; using remote execution server.");
-  } else {
-    console.log("Docker sandbox disabled.");
+  try {
+    // The terminal always uses isolated Docker sessions, even when one-shot
+    // code execution is configured to use Azure or a remote execution service.
+    await ensureSandboxImage();
+  } catch (dockerErr) {
+    console.warn(`[DockerService] Local lab sandbox unavailable: ${dockerErr.message}`);
   }
 } catch (dbErr) {
   console.error("Database initialization failed during startup:", dbErr.message);
