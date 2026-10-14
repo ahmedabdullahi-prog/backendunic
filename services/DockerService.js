@@ -94,7 +94,7 @@ export async function acquireSession(studentId, examId) {
 export let resolvedImage = null;
 
 // ─── Ensure the sandbox image exists + start pool ───────────────────────────
-export async function ensureSandboxImage() {
+export async function ensureSandboxImage({ warmPool = true } = {}) {
   try {
     await docker.getImage(CONTAINER_IMAGE).inspect();
     resolvedImage = CONTAINER_IMAGE; // ✅ custom image found — use it
@@ -109,14 +109,16 @@ export async function ensureSandboxImage() {
     throw error;
   }
   // Pre-warm the container pool so students get instant (~0ms) sessions
-  if (POOL_SIZE > 0) {
-  console.log(`[DockerPool] Starting pre-warm (${POOL_SIZE} slots)…`);
-  fillPool().catch(err =>
-    console.warn("[DockerPool] Initial fill failed:", err.message)
-  );
-} else {
-  console.log("[DockerPool] Pre-warm disabled.");
-}
+  if (!warmPool) {
+    console.log("[DockerPool] Linux Terminal is disabled; skipping pool pre-warm.");
+  } else if (POOL_SIZE > 0) {
+    console.log(`[DockerPool] Starting pre-warm (${POOL_SIZE} slots)…`);
+    fillPool().catch(err =>
+      console.warn("[DockerPool] Initial fill failed:", err.message)
+    );
+  } else {
+    console.log("[DockerPool] Pre-warm disabled.");
+  }
 }
 
 // ─── Create a container for a student ───────────────────────────────────────

@@ -85,6 +85,16 @@ describe("Docker lab sandbox image and session setup", () => {
     expect(dockerMocks.createContainer).not.toHaveBeenCalled();
   });
 
+  it("can verify the runner image without pre-warming Linux terminal sessions", async () => {
+    vi.stubEnv("DOCKER_POOL_SIZE", "1");
+    const dockerService = await loadDockerService();
+
+    await dockerService.ensureSandboxImage({ warmPool: false });
+
+    expect(dockerMocks.inspectImage).toHaveBeenCalledOnce();
+    expect(dockerMocks.createContainer).not.toHaveBeenCalled();
+  });
+
   it("removes a container when its setup command fails instead of returning a broken session", async () => {
     const stream = new EventEmitter();
     const container = {

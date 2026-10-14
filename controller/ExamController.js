@@ -17,6 +17,7 @@ import { getStudentExamSessionStatus } from "../services/examSessionStatus.servi
 import { stopExamSessions } from "../services/DockerService.js";
 import { normalizeStudentExamAnswers } from "../services/examAnswerValidation.service.js";
 import { AppError } from "../utils/AppError.js";
+import { validateLinuxTerminalQuestions } from "../utils/linuxTerminal.js";
 import { catchAsync } from "../utils/catchAsync.js";
 import { assertSebIfRequired } from "../utils/sebCheck.js";
 import { buildSebPlist } from "../utils/Sebconfig.js";
@@ -83,6 +84,8 @@ export const createExam = catchAsync(async (req, res) => {
     availableFrom, availableUntil, timeLimit,
     security,
   } = req.body;
+
+  validateLinuxTerminalQuestions(questions);
 
   const token = await generateUniqueExamToken();
 

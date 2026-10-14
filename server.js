@@ -20,6 +20,8 @@ import { JWT_SECRET } from './config/config.js';
 import { startReservationCron, stopReservationCron } from "./services/reminderCron.js";
 import { getOnlineUsersCount, userConnected, userDisconnected } from './services/OnlineUser.js';
 import { ensureSandboxImage } from './services/DockerService.js';
+import { isLinuxTerminalEnabled } from "./utils/linuxTerminal.js";
+import { isRemoteExecutionConfigured } from "./services/ExecutionClientService.js";
 import { registerMeetingSignaling } from './socket/meetingSignaling.js';
 import { registerChatSocketHandlers } from './socket/chatRooms.js';
 import seatRoutes from './routes/seatsRoutes.js';
@@ -207,9 +209,18 @@ try {
   startReservationCron();
 
   try {
-    // The terminal always uses isolated Docker sessions, even when one-shot
-    // code execution is configured to use Azure or a remote execution service.
-    await ensureSandboxImage();
+    const linuxTerminalEnabled = isLinuxTerminalEnabled();
+    const dockerCodeRunnerEnabled =
+      process.env.ENABLE_DOCKER_SANDBOX === "true" ||
+      (
+        process.env.ENABLE_DOCKER_SANDBOX !== "false" &&
+        !isRemoteExecutionConfigured()
+      );
+    if (linuxTerminalEnabled || dockerCodeRunnerEnabled) {
+      // Terminal sessions use isolated Docker containers; code execution remains
+      // on its independently configured execution service.
+      await ensureSandboxImage({ warmPool: linuxTerminalEnabled });
+    }
   } catch (dockerErr) {
     console.warn(`[DockerService] Local lab sandbox unavailable: ${dockerErr.message}`);
   }
