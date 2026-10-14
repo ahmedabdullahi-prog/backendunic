@@ -120,14 +120,15 @@ describe("existing exam proctor heartbeat", () => {
     expect(assertStudentCanAccessExam).not.toHaveBeenCalled();
   });
 
-  it("stores camera state and a bounded JPEG snapshot on the active attempt", async () => {
+  it("stores camera presence only and rejects media payloads", async () => {
     const snapshot = "data:image/jpeg;base64,aGVsbG8=";
-    const result = await invoke(request({ body: { cameraOk: true, snapshot } }));
+    const result = await invoke(request());
     expect(result.statusCode).toBe(200);
     expect(result.body.data.recorded).toBe(true);
     expect(submission.proctoring.cameraOk).toBe(true);
-    expect(submission.proctoring.lastSnapshot).toBe(snapshot);
+    expect(submission.proctoring.lastSnapshot).toBeUndefined();
     expect(submissionSave).toHaveBeenCalledOnce();
+    await expect(invoke(request({ body: { cameraOk: true, snapshot } }))).rejects.toMatchObject({ statusCode: 400 });
   });
 
   it("stores microphone status without accepting or persisting audio data", async () => {
