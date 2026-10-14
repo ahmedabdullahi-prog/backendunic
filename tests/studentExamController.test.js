@@ -75,7 +75,8 @@ describe("student exam discovery", () => {
     });
     const examQuery = {
       sort: () => examQuery,
-      select: async () => [exam],
+      select: () => examQuery,
+      populate: async () => [exam],
     };
     examFind.mockReturnValue(examQuery);
     submissionFind.mockReturnValue({
@@ -98,6 +99,7 @@ describe("student exam discovery", () => {
     expect(result.body.data.exams[0]).toMatchObject({
       id: exam._id,
       title: exam.title,
+      description: exam.instructions,
       instructions: exam.instructions,
       duration: 45,
       status: "available",
@@ -141,6 +143,23 @@ describe("student exam discovery", () => {
       status: "submitted",
       canStart: false,
       canStartInBrowser: false,
+    });
+  });
+
+  it("exposes a results action only when this student's results are published", async () => {
+    submissionFind.mockReturnValueOnce({
+      select: () => ({
+        lean: async () => [{
+          examId: exam._id,
+          status: "published",
+          resultsVisible: true,
+        }],
+      }),
+    });
+    const result = await invoke(getStudentExams, { user: student });
+    expect(result.body.data.exams[0]).toMatchObject({
+      status: "submitted",
+      resultsAvailable: true,
     });
   });
 

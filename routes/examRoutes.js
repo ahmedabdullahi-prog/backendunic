@@ -16,6 +16,7 @@ import {
   examLaunchTokenIssueLimiter,
   examLaunchTokenIssueUserLimiter,
   examLaunchTokenRedeemLimiter,
+  examTokenValidationLimiter,
   examCodeRunLimiter,
   examProctorHeartbeatLimiter,
 } from "../middleware/rateLimiter.js";
@@ -76,7 +77,7 @@ router.post(
   examLaunchTokenRedeemLimiter,
   redeemBrowserExamLaunchToken,
 );
-router.post("/student/validate-token", protect, validateExamToken);
+router.post("/student/validate-token", protect, examTokenValidationLimiter, validateExamToken);
 router.post(
   "/student/:examId/launch-token",
   protect,

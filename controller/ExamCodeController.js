@@ -7,6 +7,7 @@ import {
 import { runCode, SUPPORTED_LANGUAGES } from "../services/CodeRunnerService.js";
 import { isAzureSessionsConfigured, runPythonInAzureSession } from "../services/AzureSessionsService.js";
 import { isRemoteExecutionConfigured, runCodeRemotely } from "../services/ExecutionClientService.js";
+import { runQuery } from "../services/SqlLabService.js";
 import { assertSebIfRequired } from "../utils/sebCheck.js";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
@@ -47,7 +48,7 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
     throw new AppError("Code execution is available only for coding questions in this exam.", 403);
   }
   if (
-    !SUPPORTED_LANGUAGES.includes(language) ||
+    (language !== "sql" && !SUPPORTED_LANGUAGES.includes(language)) ||
     !Array.isArray(question.allowedLanguages) ||
     !question.allowedLanguages.includes(language)
   ) {
@@ -55,9 +56,16 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
   }
 
   let result;
+  const preferLocalDocker = process.env.ENABLE_DOCKER_SANDBOX === "true";
 
-  // 1. Python in Azure Dynamic Sessions pool (if configured)
-  if (language === "python" && isAzureSessionsConfigured()) {
+  if (language === "sql") {
+    result = runQuery(
+      String(req.user._id),
+      `${examId}:${questionId}`,
+      question.sqlSchema || "",
+      code,
+    );
+  } else if (!preferLocalDocker && language === "python" && isAzureSessionsConfigured()) {
     try {
       const sessionIdentifier = `${req.user._id}-${examId}-${questionId}`;
       result = await runPythonInAzureSession(sessionIdentifier, code);
@@ -70,7 +78,7 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
   }
 
   // 2. Multi-language Remote Execution Bridge (if configured)
-  if (!result && isRemoteExecutionConfigured()) {
+  if (!result && !preferLocalDocker && isRemoteExecutionConfigured()) {
     const remote = await runCodeRemotely(language, code, stdin);
     if (remote.statusCode === 503) {
       throw new AppError(
@@ -118,8 +126,19 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
   return res.status(200).json({
     status: "success",
     data: {
+      ...result,
       ok: Boolean(result.ok),
-      output: typeof result.output === "string" ? result.output.slice(0, 20_000) : "",
+      stdout: typeof result.stdout === "string"
+        ? result.stdout.slice(0, 20_000)
+        : typeof result.output === "string"
+          ? result.output.slice(0, 20_000)
+          : "",
+      stderr: typeof result.stderr === "string" ? result.stderr.slice(0, 20_000) : "",
+      output: typeof result.stdout === "string"
+        ? result.stdout.slice(0, 20_000)
+        : typeof result.output === "string"
+          ? result.output.slice(0, 20_000)
+          : "",
       exitCode: Number.isInteger(result.exitCode) ? result.exitCode : -1,
       executionTime: Number.isFinite(result.executionTime) ? result.executionTime : null,
       timedOut: Boolean(result.timedOut),

@@ -206,7 +206,7 @@ try {
   }
   startReservationCron();
 
-  if (process.env.ENABLE_DOCKER_SANDBOX === "true" && !process.env.EXECUTION_SERVER_URL) {
+  if (process.env.ENABLE_DOCKER_SANDBOX === "true") {
     try {
       await ensureSandboxImage();
     } catch (dockerErr) {

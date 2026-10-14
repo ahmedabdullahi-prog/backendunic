@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   examFindById,
@@ -6,6 +6,7 @@ const {
   assertExamCurrentlyEnterable,
   assertStudentCanAccessExam,
   runCode,
+  runQuery,
   isAzureSessionsConfigured,
   runPythonInAzureSession,
   isRemoteExecutionConfigured,
@@ -16,6 +17,7 @@ const {
   assertExamCurrentlyEnterable: vi.fn(),
   assertStudentCanAccessExam: vi.fn(),
   runCode: vi.fn(),
+  runQuery: vi.fn(),
   isAzureSessionsConfigured: vi.fn(),
   runPythonInAzureSession: vi.fn(),
   isRemoteExecutionConfigured: vi.fn(),
@@ -40,6 +42,7 @@ vi.mock("../services/CodeRunnerService.js", () => ({
   runCode,
   SUPPORTED_LANGUAGES: ["python", "javascript", "c", "cpp", "csharp"],
 }));
+vi.mock("../services/SqlLabService.js", () => ({ runQuery }));
 
 const { runStudentExamCode } = await import("../controller/ExamCodeController.js");
 
@@ -74,8 +77,13 @@ function request(overrides = {}) {
 }
 
 describe("browser code execution authorization", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv("ENABLE_DOCKER_SANDBOX", "");
     exam.security.sebRequired = false;
     examFindById.mockReturnValue({
       select: vi.fn().mockReturnThis(),
@@ -91,6 +99,8 @@ describe("browser code execution authorization", () => {
     isRemoteExecutionConfigured.mockReturnValue(false);
     runCode.mockResolvedValue({
       ok: true,
+      stdout: "42",
+      stderr: "",
       output: "42",
       exitCode: 0,
       executionTime: 8,
@@ -102,11 +112,84 @@ describe("browser code execution authorization", () => {
     const result = await invoke(request());
     expect(result.statusCode).toBe(200);
     expect(result.body.data.output).toBe("42");
+    expect(result.body.data.stdout).toBe("42");
+    expect(result.body.data.stderr).toBe("");
     expect(runCode).toHaveBeenCalledWith("python", "print(42)", "");
     expect(submissionFindOne).toHaveBeenCalledWith({
       examId: exam._id,
       studentId: "student-1",
     });
+  });
+
+  it("uses local Docker when explicitly enabled, even if Azure and the remote bridge are configured", async () => {
+    vi.stubEnv("ENABLE_DOCKER_SANDBOX", "true");
+    isAzureSessionsConfigured.mockReturnValue(true);
+    isRemoteExecutionConfigured.mockReturnValue(true);
+
+    const result = await invoke(request({
+      body: {
+        language: "python",
+        code: 'print("UNICORE_PYTHON_RUNNER_OK")\nprint(2 + 3)',
+        stdin: "",
+      },
+    }));
+
+    expect(result.statusCode).toBe(200);
+    expect(runCode).toHaveBeenCalledWith(
+      "python",
+      'print("UNICORE_PYTHON_RUNNER_OK")\nprint(2 + 3)',
+      "",
+    );
+    expect(runPythonInAzureSession).not.toHaveBeenCalled();
+    expect(runCodeRemotely).not.toHaveBeenCalled();
+  });
+
+  it("preserves separate stdout, stderr, exit status, and timeout metadata", async () => {
+    runCode.mockResolvedValueOnce({
+      ok: false,
+      stdout: "before error\n",
+      stderr: "Traceback: failure\n",
+      output: "before error\n",
+      exitCode: 1,
+      executionTime: 12,
+      timedOut: true,
+    });
+    const result = await invoke(request());
+    expect(result.body.data).toMatchObject({
+      ok: false,
+      stdout: "before error\n",
+      stderr: "Traceback: failure\n",
+      output: "before error\n",
+      exitCode: 1,
+      executionTime: 12,
+      timedOut: true,
+    });
+  });
+
+  it("runs SQL through the isolated per-student exam question database", async () => {
+    const sqlQuestion = {
+      type: "lab",
+      allowedLanguages: ["sql"],
+      sqlSchema: "CREATE TABLE data (id INTEGER);",
+    };
+    exam.questions.id.mockReturnValueOnce(sqlQuestion);
+    runQuery.mockReturnValueOnce({
+      ok: true,
+      type: "table",
+      columns: ["id"],
+      rows: [[1]],
+      message: "1 row(s) returned",
+    });
+    const result = await invoke(request({
+      body: { language: "sql", code: "SELECT * FROM data;" },
+    }));
+    expect(runQuery).toHaveBeenCalledWith(
+      "student-1",
+      `${exam._id}:${questionId}`,
+      sqlQuestion.sqlSchema,
+      "SELECT * FROM data;",
+    );
+    expect(result.body.data).toMatchObject({ ok: true, columns: ["id"], rows: [[1]] });
   });
 
   it("rejects a language not enabled on the coding question", async () => {

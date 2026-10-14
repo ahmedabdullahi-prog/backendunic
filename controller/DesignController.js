@@ -26,7 +26,7 @@ export const createDesign = async (req, res) => {
 // GET ALL DESIGNS
 export const getDesigns = async (req, res) => {
   try {
-    const designs = await Design.find({}).sort({ createdAt: -1 });
+    const designs = await Design.find({ userId: req.user._id }).sort({ createdAt: -1 });
     res.status(200).json(designs);
   } catch (error) {
     console.error("Get Designs Error:", error);
@@ -37,7 +37,7 @@ export const getDesigns = async (req, res) => {
 // GET DESIGN BY ID (with pages)
 export const getDesignById = async (req, res) => {
   try {
-    const design = await Design.findById(req.params.id);
+    const design = await Design.findOne({ _id: req.params.id, userId: req.user._id });
     if (!design) return res.status(404).json({ error: "Not found" });
     res.status(200).json(design);
   } catch (error) {
@@ -49,9 +49,15 @@ export const getDesignById = async (req, res) => {
 export const updateDesign = async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
-    
-    const design = await Design.findByIdAndUpdate(id, updateData, { returnDocument: "after" });
+    const updateData = {};
+    for (const field of ["name", "canvas_json", "width", "height", "thumbnail_url"]) {
+      if (Object.hasOwn(req.body, field)) updateData[field] = req.body[field];
+    }
+    const design = await Design.findOneAndUpdate(
+      { _id: id, userId: req.user._id },
+      { $set: updateData },
+      { new: true, runValidators: true },
+    );
     if (!design) return res.status(404).json({ error: "Design not found" });
     
     res.status(200).json(design);
@@ -63,8 +69,11 @@ export const updateDesign = async (req, res) => {
 // DELETE DESIGN
 export const deleteDesign = async (req, res) => {
   try {
-    const { id } = req.params;
-    await Design.findByIdAndDelete(id);
+    const design = await Design.findOneAndDelete({
+      _id: req.params.id,
+      userId: req.user._id,
+    });
+    if (!design) return res.status(404).json({ error: "Design not found" });
     res.status(200).json({ ok: true });
   } catch (error) {
     res.status(500).json({ error: "Failed to delete design" });
@@ -80,7 +89,7 @@ export const getTemplates = async (req, res) => {
 export const addPage = async (req, res) => {
   try {
     const { id } = req.params;
-    const design = await Design.findById(id);
+    const design = await Design.findOne({ _id: id, userId: req.user._id });
     if (!design) return res.status(404).json({ error: "Not found" });
     
     const sort_order = req.body.after_sort_order !== undefined ? req.body.after_sort_order + 1 : design.pages.length;
@@ -97,7 +106,10 @@ export const addPage = async (req, res) => {
 export const updatePage = async (req, res) => {
   try {
     const { pageId } = req.params;
-    const design = await Design.findOne({ "pages._id": pageId });
+    const design = await Design.findOne({
+      userId: req.user._id,
+      "pages._id": pageId,
+    });
     if (!design) return res.status(404).json({ error: "Not found" });
     
     const page = design.pages.id(pageId);
@@ -115,7 +127,10 @@ export const updatePage = async (req, res) => {
 export const duplicatePage = async (req, res) => {
   try {
     const { pageId } = req.params;
-    const design = await Design.findOne({ "pages._id": pageId });
+    const design = await Design.findOne({
+      userId: req.user._id,
+      "pages._id": pageId,
+    });
     if (!design) return res.status(404).json({ error: "Not found" });
     
     const page = design.pages.id(pageId);
@@ -136,7 +151,10 @@ export const duplicatePage = async (req, res) => {
 export const deletePage = async (req, res) => {
   try {
     const { pageId } = req.params;
-    const design = await Design.findOne({ "pages._id": pageId });
+    const design = await Design.findOne({
+      userId: req.user._id,
+      "pages._id": pageId,
+    });
     if (!design) return res.status(404).json({ error: "Not found" });
     
     design.pages.pull(pageId);

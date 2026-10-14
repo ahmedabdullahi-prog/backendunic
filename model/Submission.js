@@ -52,6 +52,10 @@ const submissionSchema = new mongoose.Schema(
     studentId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
 
     answers: [answerSchema],
+    questionOrder: {
+      type: [mongoose.Schema.Types.ObjectId],
+      default: undefined,
+    },
 
     // ── Score summary ─────────────────────────────────────────────────────────
     totalAutoScore:   { type: Number, default: 0 },

@@ -82,12 +82,19 @@ export const createBrowserExamLaunchToken = catchAsync(async (req, res) => {
     req.body &&
     (typeof req.body !== "object" ||
       Array.isArray(req.body) ||
-      Object.keys(req.body).length > 0)
+      Object.keys(req.body).some((key) => key !== "token"))
   ) {
-    throw new AppError("Launch token issue does not accept a request body.", 400);
+    throw new AppError("The exam access token is invalid.", 400);
+  }
+  const accessToken = req.body?.token;
+  if (typeof accessToken !== "string" || !accessToken.trim()) {
+    throw new AppError("Enter the exam access token to continue.", 400);
   }
 
   const { exam, submission } = await loadEligibleExam(req.params.examId, req.user);
+  if (accessToken.trim().toUpperCase() !== exam.token) {
+    throw new AppError("The exam access token is invalid.", 403);
+  }
   const token = crypto.randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + TOKEN_TTL_MS);
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");

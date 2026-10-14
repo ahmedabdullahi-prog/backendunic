@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 // timeLimit, expanded `security`, and the full status lifecycle enum) and
 // examLifecycle.service.js / examStatusScheduler.js in ../services/.
 import Exam from "../model/Exam.js";
+import ExamLaunchToken from "../model/ExamLaunchToken.js";
 import Submission from "../model/Submission.js";
 import { autoGradeSubmission } from "../services/grading.service.js";
 import { syncExamStatuses, syncSingleExamStatus, recheckGradingCompletion } from "../services/Examlifecycle.service.js";
@@ -579,6 +580,7 @@ export const gradeSubmission = catchAsync(async (req, res) => {
 export const validateExamToken = catchAsync(async (req, res) => {
   const { token } = req.body;
   const studentId = req.user._id;
+  res.set("Cache-Control", "no-store");
 
   if (!token?.trim()) {
     throw new AppError("Token is required", 400);
@@ -694,7 +696,32 @@ export const startExamSession = catchAsync(async (req, res) => {
     throw new AppError("You have already submitted this exam", 403);
   }
 
+  const createQuestionOrder = () => {
+    const questionIds = exam.questions.map((question) => question._id);
+    if (!exam.security?.shuffleQuestions) return questionIds;
+    for (let index = questionIds.length - 1; index > 0; index -= 1) {
+      const otherIndex = Math.floor(Math.random() * (index + 1));
+      [questionIds[index], questionIds[otherIndex]] = [
+        questionIds[otherIndex],
+        questionIds[index],
+      ];
+    }
+    return questionIds;
+  };
+
   if (!submission) {
+    const recentRedeemedLaunch = await ExamLaunchToken.findOne({
+      purpose: "browser",
+      audience: "unicores-web",
+      action: "redeem-and-start",
+      examId: exam._id,
+      studentId,
+      usedAt: { $gte: new Date(Date.now() - 60 * 1000) },
+    }).select("_id");
+    if (!recentRedeemedLaunch) {
+      throw new AppError("Validate the exam access token and start from the exam details page.", 403);
+    }
+
     const startedAt = new Date();
     const timeLimitEnd = new Date(startedAt.getTime() + exam.timeLimit * 60 * 1000);
     const sessionEndsAt = new Date(Math.min(timeLimitEnd.getTime(), new Date(exam.availableUntil).getTime()));
@@ -709,6 +736,7 @@ export const startExamSession = catchAsync(async (req, res) => {
             status: "in-progress",
             startedAt,
             sessionEndsAt,
+            questionOrder: createQuestionOrder(),
           },
         },
         { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, runValidators: true },
@@ -734,6 +762,35 @@ export const startExamSession = catchAsync(async (req, res) => {
     }
   }
 
+  if (!Array.isArray(submission.questionOrder) || submission.questionOrder.length === 0) {
+    const updated = await Submission.findOneAndUpdate(
+      {
+        _id: submission._id,
+        examId,
+        studentId,
+        status: "in-progress",
+        questionOrder: { $exists: false },
+      },
+      { $set: { questionOrder: createQuestionOrder() } },
+      { returnDocument: "after", runValidators: true },
+    );
+    submission = updated || await Submission.findOne({ examId, studentId });
+    if (!submission) {
+      throw new AppError("The exam session could not be recovered.", 503);
+    }
+  }
+
+  const questionsById = new Map(
+    exam.questions.map((question) => [String(question._id), question]),
+  );
+  const orderedQuestions = (submission.questionOrder || [])
+    .map((questionId) => questionsById.get(String(questionId)))
+    .filter(Boolean);
+  const orderedQuestionIds = new Set(orderedQuestions.map((question) => String(question._id)));
+  exam.questions.forEach((question) => {
+    if (!orderedQuestionIds.has(String(question._id))) orderedQuestions.push(question);
+  });
+
   const shuffle = arr => {
     const a = [...arr];
     for (let i = a.length - 1; i > 0; i--) {
@@ -743,7 +800,7 @@ export const startExamSession = catchAsync(async (req, res) => {
     return a;
   };
 
-  let questionsForStudent = exam.questions.map(q => ({
+  let questionsForStudent = orderedQuestions.map(q => ({
     _id: q._id,
     type: q.type,
     question: q.question,
@@ -761,10 +818,6 @@ export const startExamSession = catchAsync(async (req, res) => {
     hints: q.hints,
     // NOTE: `answer` is intentionally never included here — do not add it.
   }));
-
-  if (exam.security?.shuffleQuestions) {
-    questionsForStudent = shuffle(questionsForStudent);
-  }
 
   res.status(200).json({
     status: "success",
