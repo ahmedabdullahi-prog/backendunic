@@ -48,6 +48,7 @@ export const getMySubmissionResult = catchAsync(async (req, res) => {
     _id: submissionId,
     studentId,
     resultsVisible: true,
+    status: "published",
   })
     .populate("examId", "title duration questions")
     .lean();
@@ -70,6 +71,7 @@ export const getMySubmissionResult = catchAsync(async (req, res) => {
       autoScore: ans.autoScore,
       finalScore: ans.finalScore,
       studentAnswer: ans.answer,
+      designSnapshot: ans.designSnapshot,
       fileUrls: ans.fileUrls || [],
       codeOutput: ans.codeOutput || "",
       correctAnswer: q?.answer,         // visible after publish

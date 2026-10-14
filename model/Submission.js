@@ -18,11 +18,12 @@ const answerSchema = new mongoose.Schema({
            "fill_blank", "matching", "ordering", "numerical",
            "lab", "os_windows", "os_linux", "design_lab", "networking_lab",
            "sql", "programming", "html_css_js", "react_project",
-           "ui_design", "file_upload"],
+           "labhtml", "ui_design", "file_upload"],
     required: true,
   },
 
   answer:     { type: mongoose.Schema.Types.Mixed }, // student's raw answer
+  designSnapshot: { type: mongoose.Schema.Types.Mixed, default: undefined },
   codeOutput: { type: String, default: "" },          // stdout from code execution
   fileUrls:   { type: [String], default: [] },        // uploaded file paths
 
