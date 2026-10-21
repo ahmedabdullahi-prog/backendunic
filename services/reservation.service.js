@@ -14,7 +14,6 @@ import {
   notifyCheckinSuccess,
   notifyReservationExtended,
 } from "./notificationService.js";
-import { logActivity } from "./activityLogService.js";
 import {
   getOfficialNow,
   officialMinutesOfDay,
@@ -567,7 +566,6 @@ export const checkinWithQrService = async (user, qrCode) => {
 
   reservation.status = "active";
   reservation.checkedInAt = getServerNow();
-  await logActivity(user._id, "reservation_checkin", reservation._id);
   await reservation.save();
 
   await Seat.findByIdAndUpdate(reservation.seat._id, {
