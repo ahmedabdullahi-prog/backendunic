@@ -2,9 +2,7 @@ import mongoose from "mongoose";
 import Borrow from "../model/Borrow.js";
 import Book from "../model/Book.js";
 import BookView from "../model/BookView.js";
-import Reservation from "../model/Reservation.js";
 import { countForUser } from "../services/notificationService.js";
-import { getUserStreakAndGoal, logActivity } from "../services/activityLogService.js";
 
 const DUE_SOON_DAYS = 3;
 
@@ -15,30 +13,21 @@ export const getDashboardStats = async (req, res) => {
     const now = new Date();
     const dueSoonCutoff = new Date(now.getTime() + DUE_SOON_DAYS * 24 * 60 * 60 * 1000);
 
-    const [borrowedCount, dueSoonCount, unreadCount, reservationsCount, streakData] = await Promise.all([
-      Borrow.countDocuments({ borrower: userId, status: "active", dueDate: { $gte: now } }),
+    const [borrowedCount, dueSoonCount, unreadCount] = await Promise.all([
+      Borrow.countDocuments({ borrower: userId, status: "active" }),
       Borrow.countDocuments({
         borrower: userId,
         status: "active",
-        dueDate: { $gte: now, $lte: dueSoonCutoff },
+        dueDate: { $lte: dueSoonCutoff },
       }),
       countForUser(userId),
-      Reservation.countDocuments({
-        user: userId,
-        status: { $in: ["pending", "active"] },
-        endTime: { $gte: now },
-      }),
-      getUserStreakAndGoal(userId),
     ]);
 
     res.json({
       borrowed: borrowedCount,
-      reservations: reservationsCount,
+      reservations: 0, // no Reservation model wired in yet
       dueSoon: dueSoonCount,
       unread: unreadCount,
-      streak: streakData.streak,
-      completedToday: streakData.completedToday,
-      dailyGoal: streakData.dailyGoal,
     });
   } catch (err) {
     res.status(500).json({ message: "Failed to load dashboard stats", error: err.message });
@@ -146,8 +135,6 @@ export const logBookView = async (req, res) => {
       { $set: { viewedAt: new Date() } },
       { upsert: true }
     );
-
-    await logActivity(userId, 'book_view', new mongoose.Types.ObjectId(bookId));
 
     res.json({ success: true });
   } catch (err) {
