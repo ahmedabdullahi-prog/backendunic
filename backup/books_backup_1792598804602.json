@@ -1,0 +1,493 @@
+{
+  "timestamp": "2026-10-21T16:06:44.599Z",
+  "books": [
+    {
+      "_id": "6a63f42d14d8a688f5fd437a",
+      "title": "computer",
+      "author": "ahmed",
+      "isbn": "sdfghyu",
+      "category": "computer",
+      "description": "ok",
+      "coverImage": {
+        "url": "https://res.cloudinary.com/dfoazf96x/image/upload/v1784881460/uniso/covers/klpfok2cj9vyonzvmgog.jpg",
+        "publicId": "uniso/covers/klpfok2cj9vyonzvmgog"
+      },
+      "format": "both",
+      "totalCopies": 1,
+      "availableCopies": 1,
+      "ebookFile": {
+        "publicId": "uniso/ebooks/luffnvvhjx0dlgxsyiuz",
+        "resourceType": "raw"
+      },
+      "status": "active",
+      "borrowCount": 1,
+      "createdAt": "2026-07-24T23:24:29.885Z",
+      "updatedAt": "2026-08-02T10:20:38.666Z",
+      "__v": 0
+    },
+    {
+      "_id": "6a66c9f43fffb57550989d70",
+      "title": "basic coding",
+      "author": "e.g",
+      "isbn": "345675678",
+      "category": "computer science",
+      "description": "you will learn basic coding",
+      "coverImage": {
+        "url": "https://res.cloudinary.com/dfoazf96x/image/upload/v1785121248/uniso/covers/mfz67sg8ychuu0gznkwc.jpg",
+        "publicId": "uniso/covers/mfz67sg8ychuu0gznkwc"
+      },
+      "format": "both",
+      "shelfLocation": "12-3",
+      "totalCopies": 4,
+      "availableCopies": 4,
+      "ebookFile": {
+        "publicId": "uniso/ebooks/yg8mql65kp9x3y4riei6",
+        "resourceType": "raw"
+      },
+      "status": "active",
+      "borrowCount": 0,
+      "createdAt": "2026-07-27T03:01:08.818Z",
+      "updatedAt": "2026-07-27T03:01:08.818Z",
+      "__v": 0
+    },
+    {
+      "_id": "6a6f196a18f282e1b35c14d7",
+      "title": "dualingo",
+      "author": "dualingo",
+      "isbn": "23456789",
+      "category": "computer science",
+      "description": "hello work",
+      "coverImage": {
+        "url": "https://res.cloudinary.com/dfoazf96x/image/upload/v1785655114/uniso/covers/wqkr42mc6zde54cklnpd.png",
+        "publicId": "uniso/covers/wqkr42mc6zde54cklnpd"
+      },
+      "format": "both",
+      "shelfLocation": "4",
+      "totalCopies": 5,
+      "availableCopies": 4,
+      "ebookFile": {
+        "publicId": "uniso/ebooks/nwbmmaqagqsh4cbkwmi4",
+        "resourceType": "raw"
+      },
+      "status": "active",
+      "borrowCount": 0,
+      "createdAt": "2026-08-02T10:18:18.431Z",
+      "updatedAt": "2026-08-02T10:18:18.431Z",
+      "__v": 0
+    },
+    {
+      "_id": "6a6f3402ca4e99c91593696b",
+      "title": "software engineer",
+      "author": "thomas ahmed",
+      "isbn": "1234567890",
+      "category": "computer science",
+      "description": "software",
+      "coverImage": {
+        "url": "https://res.cloudinary.com/dfoazf96x/image/upload/v1785661925/uniso/covers/agxfvxtkad9h1vfwht8k.jpg",
+        "publicId": "uniso/covers/agxfvxtkad9h1vfwht8k"
+      },
+      "format": "both",
+      "shelfLocation": "12-5",
+      "totalCopies": 3,
+      "availableCopies": 0,
+      "ebookFile": {
+        "publicId": "uniso/ebooks/ltgzt3oxzeoj8ihjarr5",
+        "resourceType": "raw"
+      },
+      "status": "active",
+      "borrowCount": 3,
+      "createdAt": "2026-08-02T12:11:46.047Z",
+      "updatedAt": "2026-10-14T10:28:21.146Z",
+      "__v": 0
+    },
+    {
+      "_id": "6acf3cf16d00b29af8d13379",
+      "title": "Basic Research Methods PDF",
+      "author": "Gerard Guthrie",
+      "isbn": "23456",
+      "category": "RESEARCH",
+      "description": "Learning fundation of Research",
+      "coverImage": {
+        "url": "https://res.cloudinary.com/dfoazf96x/image/upload/v1791966447/uniso/covers/ya9plbetha9lrpa9kls6.webp",
+        "publicId": "uniso/covers/ya9plbetha9lrpa9kls6"
+      },
+      "format": "both",
+      "shelfLocation": "B-1",
+      "totalCopies": 1,
+      "availableCopies": 0,
+      "ebookFile": {
+        "publicId": "uniso/ebooks/elpknktfr7pjfdtsrpty",
+        "resourceType": "raw"
+      },
+      "status": "active",
+      "borrowCount": 1,
+      "createdAt": "2026-10-14T08:27:29.267Z",
+      "updatedAt": "2026-10-14T08:28:56.020Z",
+      "__v": 0
+    }
+  ],
+  "favorites": [],
+  "progress": [
+    {
+      "_id": "6a63217d9d95513a9bf77f80",
+      "userId": "6a621e45ee5542b74b980d21",
+      "bookId": "6a63f42d14d8a688f5fd437a",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-07-24T08:25:33.381Z",
+      "lastPage": 5,
+      "lastReadAt": "2026-07-24T18:06:45.261Z",
+      "percent": 6,
+      "timeSpent": 43,
+      "updatedAt": "2026-07-24T18:06:45.261Z"
+    },
+    {
+      "_id": "6a636c119d95513a9bf780ca",
+      "bookId": "6a63f42d14d8a688f5fd437a",
+      "userId": "6a5fbfa52bbd15a85a540ec4",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-07-25T04:43:35.850Z",
+      "lastPage": 13,
+      "lastReadAt": "2026-07-25T08:41:41.037Z",
+      "percent": 17,
+      "timeSpent": 610,
+      "updatedAt": "2026-07-25T08:41:41.037Z"
+    },
+    {
+      "_id": "6a64ba169a97f8dd28a78bb0",
+      "bookId": "6a63f42d14d8a688f5fd437a",
+      "userId": "6a5f2ea5e559507173099766",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-07-25T13:28:54.681Z",
+      "lastPage": 53,
+      "lastReadAt": "2026-07-25T13:39:27.124Z",
+      "percent": 69,
+      "timeSpent": 164,
+      "updatedAt": "2026-07-25T13:39:27.125Z"
+    },
+    {
+      "_id": "6a66ca286209453f0650ee20",
+      "userId": "6a66c55e3fffb57550989d29",
+      "bookId": "6a66c9f43fffb57550989d70",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-07-27T03:02:00.443Z",
+      "lastPage": 2,
+      "lastReadAt": "2026-07-27T03:03:19.124Z",
+      "percent": 1,
+      "timeSpent": 233,
+      "updatedAt": "2026-07-27T03:03:19.125Z"
+    },
+    {
+      "_id": "6a6708086209453f0650f830",
+      "userId": "6a66e76ad4fe221aaeff457c",
+      "bookId": "6a66c9f43fffb57550989d70",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-07-27T07:26:00.145Z",
+      "lastPage": 14,
+      "lastReadAt": "2026-07-27T08:24:12.284Z",
+      "percent": 4,
+      "timeSpent": 117,
+      "updatedAt": "2026-07-27T08:24:12.285Z"
+    },
+    {
+      "_id": "6a70548540fda79979ce0818",
+      "userId": "6a61fcc752601b67c26e2402",
+      "bookId": "6a6f3402ca4e99c91593696b",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-08-03T11:42:20.336Z",
+      "lastPage": 74,
+      "lastReadAt": "2026-08-03T13:13:53.378Z",
+      "percent": 96,
+      "timeSpent": 980,
+      "updatedAt": "2026-08-03T13:13:53.378Z"
+    },
+    {
+      "_id": "6a706ad240fda79979ce0fd7",
+      "bookId": "6a66c9f43fffb57550989d70",
+      "userId": "6a61fcc752601b67c26e2402",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-08-03T13:17:29.584Z",
+      "lastPage": 2,
+      "lastReadAt": "2026-08-03T13:18:10.063Z",
+      "percent": 1,
+      "timeSpent": 197,
+      "updatedAt": "2026-08-03T13:18:10.063Z"
+    },
+    {
+      "_id": "6a706fa640fda79979ce1186",
+      "bookId": "6a6f196a18f282e1b35c14d7",
+      "userId": "6a61fcc752601b67c26e2402",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-08-03T13:38:05.645Z",
+      "lastPage": 1,
+      "lastReadAt": "2026-08-03T14:20:18.004Z",
+      "percent": 0,
+      "timeSpent": 46,
+      "updatedAt": "2026-08-03T14:20:18.005Z"
+    },
+    {
+      "_id": "6a7b175c6a8ef56db629f4d7",
+      "bookId": "6a6f3402ca4e99c91593696b",
+      "userId": "6a5fbfa52bbd15a85a540ec4",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-08-11T15:36:16.255Z",
+      "lastPage": 17,
+      "lastReadAt": "2026-09-04T17:17:53.802Z",
+      "percent": 22,
+      "timeSpent": 476,
+      "updatedAt": "2026-09-04T17:17:53.803Z"
+    },
+    {
+      "_id": "6a7e8a62b3eb558781da480c",
+      "bookId": "6a6f3402ca4e99c91593696b",
+      "userId": "6a7e8839cea3af50208f3eef",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-08-14T03:24:10.871Z",
+      "lastPage": 14,
+      "lastReadAt": "2026-08-14T05:37:39.460Z",
+      "percent": 18,
+      "timeSpent": 146,
+      "updatedAt": "2026-08-14T05:37:39.460Z"
+    },
+    {
+      "_id": "6acb46726d1f7610aa95758c",
+      "bookId": "6a6f3402ca4e99c91593696b",
+      "userId": "6aca371c50ad2cd73defb606",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-10-11T08:18:58.636Z",
+      "lastPage": 12,
+      "lastReadAt": "2026-10-11T08:58:01.458Z",
+      "percent": 16,
+      "timeSpent": 264,
+      "updatedAt": "2026-10-11T08:58:01.459Z"
+    },
+    {
+      "_id": "6acb476c6d1f7610aa957596",
+      "bookId": "6a66c9f43fffb57550989d70",
+      "userId": "6aca371c50ad2cd73defb606",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-10-11T08:23:08.784Z",
+      "lastPage": 41,
+      "lastReadAt": "2026-10-14T05:04:19.977Z",
+      "percent": 12,
+      "timeSpent": 1145,
+      "updatedAt": "2026-10-14T05:04:19.978Z"
+    },
+    {
+      "_id": "6acb9cb46d1f7610aa95788b",
+      "bookId": "6a66c9f43fffb57550989d70",
+      "userId": "6a5fbfa52bbd15a85a540ec4",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-10-11T14:26:59.988Z",
+      "lastPage": 1,
+      "lastReadAt": "2026-10-11T14:26:59.987Z",
+      "percent": 0,
+      "timeSpent": 12,
+      "updatedAt": "2026-10-11T14:26:59.988Z"
+    },
+    {
+      "_id": "6ace3f896d1f7610aa95c62d",
+      "bookId": "6a66c9f43fffb57550989d70",
+      "userId": "6aca35576d5521bfaa503bfd",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-10-13T14:26:17.618Z",
+      "lastPage": 10,
+      "lastReadAt": "2026-10-13T14:38:54.667Z",
+      "percent": 3,
+      "timeSpent": 2797,
+      "updatedAt": "2026-10-13T14:38:54.667Z"
+    },
+    {
+      "_id": "6acf3d966d1f7610aa95e5fa",
+      "bookId": "6acf3cf16d00b29af8d13379",
+      "userId": "6a61fcc752601b67c26e2402",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-10-14T08:30:14.147Z",
+      "lastPage": 16,
+      "lastReadAt": "2026-10-14T08:30:44.285Z",
+      "percent": 7,
+      "timeSpent": 78,
+      "updatedAt": "2026-10-14T08:30:44.285Z"
+    },
+    {
+      "_id": "6acf59916d1f7610aa95e6b0",
+      "bookId": "6acf3cf16d00b29af8d13379",
+      "userId": "6acf57646d00b29af8d13631",
+      "__v": 0,
+      "completed": false,
+      "createdAt": "2026-10-14T10:29:37.441Z",
+      "lastPage": 1,
+      "lastReadAt": "2026-10-21T14:26:13.585Z",
+      "percent": 0,
+      "timeSpent": 15,
+      "updatedAt": "2026-10-21T14:26:13.585Z"
+    }
+  ],
+  "bookmarks": [
+    {
+      "_id": "6a63a3b99d95513a9bf79c45",
+      "userId": "6a5fbfa52bbd15a85a540ec4",
+      "page": 12,
+      "bookId": "6a63f42d14d8a688f5fd437a",
+      "__v": 0,
+      "createdAt": "2026-07-25T08:41:02.950Z",
+      "note": "importatn page",
+      "updatedAt": "2026-07-25T08:41:02.950Z"
+    },
+    {
+      "_id": "6a70552a40fda79979ce0869",
+      "userId": "6a61fcc752601b67c26e2402",
+      "bookId": "6a6f3402ca4e99c91593696b",
+      "page": 1,
+      "__v": 0,
+      "createdAt": "2026-08-03T11:45:06.046Z",
+      "note": "hh",
+      "updatedAt": "2026-08-03T11:45:06.046Z"
+    },
+    {
+      "_id": "6a705f0940fda79979ce0bbf",
+      "bookId": "6a6f3402ca4e99c91593696b",
+      "page": 6,
+      "userId": "6a61fcc752601b67c26e2402",
+      "__v": 0,
+      "createdAt": "2026-08-03T12:27:12.340Z",
+      "note": "this page talk gateway",
+      "updatedAt": "2026-08-03T12:27:12.340Z"
+    }
+  ],
+  "notes": [
+    {
+      "_id": "6a63a3d49d95513a9bf79c46",
+      "bookId": "6a63f42d14d8a688f5fd437a",
+      "page": 12,
+      "userId": "6a5fbfa52bbd15a85a540ec4",
+      "__v": 0,
+      "createdAt": "2026-07-25T08:41:29.994Z",
+      "text": "I learned nslook",
+      "updatedAt": "2026-07-25T08:41:29.994Z"
+    },
+    {
+      "_id": "6a705f2740fda79979ce0bc0",
+      "bookId": "6a6f3402ca4e99c91593696b",
+      "page": 69,
+      "userId": "6a61fcc752601b67c26e2402",
+      "__v": 0,
+      "createdAt": "2026-08-03T12:27:42.961Z",
+      "text": "gateaway",
+      "updatedAt": "2026-08-03T12:27:42.961Z"
+    }
+  ],
+  "views": [],
+  "borrows": [
+    {
+      "_id": "6a641c35e5dd7773f61450f0",
+      "book": "6a63f42d14d8a688f5fd437a",
+      "borrower": "6a5fbfa52bbd15a85a540ec4",
+      "dueDate": "2026-07-26T00:00:00.000Z",
+      "returnedAt": "2026-08-02T10:20:38.310Z",
+      "status": "returned",
+      "issuedBy": "6a63dcc02f80c8f58caba3fc",
+      "notes": "",
+      "dueSoonReminderSent": true,
+      "dueReachedSent": true,
+      "borrowedAt": "2026-07-25T02:15:17.226Z",
+      "createdAt": "2026-07-25T02:15:17.229Z",
+      "updatedAt": "2026-08-02T10:20:38.312Z",
+      "__v": 0
+    },
+    {
+      "_id": "6a6f1c8ed7b48a94c2a90486",
+      "book": "6a6f1c32d7b48a94c2a90473",
+      "borrower": "6a61fcc752601b67c26e2402",
+      "dueDate": "2026-08-03T00:00:00.000Z",
+      "returnedAt": null,
+      "status": "overdue",
+      "issuedBy": "6a6d3819a41a1ef64cbf79bb",
+      "notes": "return this books you have only one day.",
+      "dueSoonReminderSent": true,
+      "dueReachedSent": true,
+      "borrowedAt": "2026-08-02T10:31:42.975Z",
+      "createdAt": "2026-08-02T10:31:42.976Z",
+      "updatedAt": "2026-08-03T11:16:02.396Z",
+      "__v": 0
+    },
+    {
+      "_id": "6a6f3430ca4e99c915936979",
+      "book": "6a6f3402ca4e99c91593696b",
+      "borrower": "6a61fcc752601b67c26e2402",
+      "dueDate": "2026-08-03T00:00:00.000Z",
+      "returnedAt": null,
+      "status": "overdue",
+      "issuedBy": "6a6d3819a41a1ef64cbf79bb",
+      "notes": "return this book",
+      "dueSoonReminderSent": true,
+      "dueReachedSent": true,
+      "borrowedAt": "2026-08-02T12:12:32.851Z",
+      "createdAt": "2026-08-02T12:12:32.854Z",
+      "updatedAt": "2026-08-03T11:16:03.983Z",
+      "__v": 0
+    },
+    {
+      "_id": "6a7b4121547922cb137dcf3e",
+      "book": "6a6f3402ca4e99c91593696b",
+      "borrower": "6a5b5d809843e6cb9f2df5cb",
+      "dueDate": "2026-08-12T00:00:00.000Z",
+      "returnedAt": null,
+      "status": "overdue",
+      "issuedBy": "6a6d3819a41a1ef64cbf79bb",
+      "notes": "",
+      "dueSoonReminderSent": true,
+      "dueReachedSent": true,
+      "borrowedAt": "2026-08-11T15:34:57.285Z",
+      "createdAt": "2026-08-11T15:34:57.287Z",
+      "updatedAt": "2026-08-14T03:07:02.921Z",
+      "__v": 0
+    },
+    {
+      "_id": "6acf3d476d00b29af8d13397",
+      "book": "6acf3cf16d00b29af8d13379",
+      "borrower": "6a61fcc752601b67c26e2402",
+      "dueDate": "2026-10-16T00:00:00.000Z",
+      "returnedAt": null,
+      "status": "overdue",
+      "issuedBy": "6aca371c50ad2cd73defb606",
+      "notes": "",
+      "dueSoonReminderSent": false,
+      "dueReachedSent": false,
+      "borrowedAt": "2026-10-14T08:28:55.842Z",
+      "createdAt": "2026-10-14T08:28:55.843Z",
+      "updatedAt": "2026-10-20T14:33:42.916Z",
+      "__v": 0
+    },
+    {
+      "_id": "6acf59446d00b29af8d13697",
+      "book": "6a6f3402ca4e99c91593696b",
+      "borrower": "6acf57646d00b29af8d13631",
+      "dueDate": "2026-10-16T00:00:00.000Z",
+      "returnedAt": null,
+      "status": "overdue",
+      "issuedBy": "6aca371c50ad2cd73defb606",
+      "notes": "",
+      "dueSoonReminderSent": true,
+      "dueReachedSent": true,
+      "borrowedAt": "2026-10-14T10:28:20.964Z",
+      "createdAt": "2026-10-14T10:28:20.964Z",
+      "updatedAt": "2026-10-16T00:00:01.964Z",
+      "__v": 0
+    }
+  ]
+}
