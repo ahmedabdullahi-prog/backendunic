@@ -5,6 +5,7 @@ import { AppError } from "../utils/AppError.js";
 import { socketEmitter } from "../socket/socketEmitter.js";
 import { notifyBookReturned, notifyBookBorrowed, notifyBookExtended, notifyBookLost } from "../services/notificationService.js";
 import { sendBookBorrowedEmail } from "../services/emailService.js";
+import { logActivity } from "../services/activityLogService.js";
 
 const broadcastToUser = () => { };
 const broadcastToAdmins = () => { };
@@ -64,6 +65,8 @@ export const issueBook = async (req, res, next) => {
       issuedBy: req.user._id,
       notes: notes || "",
     });
+
+    await logActivity(borrowerId, "borrow", borrow._id);
 
     // Decrease available copies
     book.availableCopies -= 1;
