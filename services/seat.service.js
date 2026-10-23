@@ -1,12 +1,13 @@
 import Seat from "../model/Seat.js";
 import Reservation from "../model/Reservation.js";
-import { getOfficialNow, officialTodayRange } from "../utils/officialtime.js";
+import { getOfficialNow, officialTodayRange, officialDateRange } from "../utils/officialtime.js";
+import { NO_SHOW_MINUTES } from "../utils/reservationPolicy.js";
 
 // ─────────────────────────────────────────────
 // PUBLIC SEAT MAP LOGIC
 // ─────────────────────────────────────────────
 export const fetchSeatMap = async () => {
-  const seats = await Seat.find().sort({ seatNumber: 1 });
+  const seats = await Seat.find({ isActive: true }).sort({ seatNumber: 1 });
 
   const now = getOfficialNow();
   const { end: todayEnd } = officialTodayRange();
@@ -96,10 +97,13 @@ export const fetchAdminSeats = async (query) => {
     .limit(Number(limit));
 
   const seatIds = seats.map((s) => s._id);
+  const { start: todayStart, end: todayEnd } = officialTodayRange();
+  const now = getOfficialNow();
+  const noShowCutoff = new Date(now.getTime() - NO_SHOW_MINUTES * 60_000);
 
-  const [totalAgg, todayAgg] = await Promise.all([
+  const [historicalAgg, todayAgg] = await Promise.all([
     Reservation.aggregate([
-      { $match: { seat: { $in: seatIds } } },
+      { $match: { seat: { $in: seatIds }, status: { $in: ["completed", "cancelled", "no_show"] } } },
       { $group: { _id: "$seat", count: { $sum: 1 } } },
     ]),
 
@@ -107,15 +111,20 @@ export const fetchAdminSeats = async (query) => {
       {
         $match: {
           seat: { $in: seatIds },
-          status: { $in: ["pending", "active"] },
+          $or: [
+            { status: "active", endTime: { $gt: now } },
+            { status: "pending", startTime: { $gt: noShowCutoff }, endTime: { $gt: now } },
+          ],
+          startTime: { $lt: todayEnd },
+          endTime: { $gt: todayStart },
         },
       },
       { $group: { _id: "$seat", count: { $sum: 1 } } },
     ]),
   ]);
 
-  const totalMap = Object.fromEntries(
-    totalAgg.map((r) => [r._id.toString(), r.count])
+  const historicalMap = Object.fromEntries(
+    historicalAgg.map((r) => [r._id.toString(), r.count])
   );
 
   const activeMap = Object.fromEntries(
@@ -125,8 +134,8 @@ export const fetchAdminSeats = async (query) => {
   return {
     seats: seats.map((s) => ({
       ...s.toObject(),
-      totalReservations: totalMap[s._id] || 0,
-      activeSlotsToday: activeMap[s._id] || 0,
+      historicalReservations: historicalMap[s._id] || 0,
+      activeReservationsToday: activeMap[s._id] || 0,
     })),
     pagination: {
       page: Number(page),
@@ -184,17 +193,11 @@ export const bulkGenerateSeatsService = async ({
 // SEAT TIMELINE
 // ─────────────────────────────────────────────
 export const getSeatTimelineService = async (seatId, date) => {
-  const target = date ? new Date(date) : new Date();
-
-  const start = new Date(target);
-  start.setHours(0, 0, 0, 0);
-
-  const end = new Date(target);
-  end.setHours(23, 59, 59, 999);
+  const { start, end } = date ? officialDateRange(date) : officialTodayRange();
 
   return await Reservation.find({
     seat: seatId,
-    startTime: { $lte: end },
-    endTime: { $gte: start },
-  }).populate("user", "fullName email studentId");
+    startTime: { $lt: end },
+    endTime: { $gt: start },
+  }).populate("user", "fullName name email universityId avatar photo department");
 };

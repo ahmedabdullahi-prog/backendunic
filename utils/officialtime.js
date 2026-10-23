@@ -27,9 +27,23 @@ export const officialTodayRange = (dt = getOfficialNow()) => {
   };
 };
 
-export const createSlotTime = (slotIndex) => {
-  return DateTime.now()
-    .setZone(OFFICIAL_TIME_ZONE)
+export const officialDateRange = (date) => {
+  const parsed = DateTime.fromISO(String(date), { zone: OFFICIAL_TIME_ZONE });
+  if (!parsed.isValid || parsed.toISODate() !== String(date)) {
+    throw new Error("Invalid reservation date.");
+  }
+  const start = parsed.startOf("day");
+  return { start: start.toJSDate(), end: start.plus({ days: 1 }).toJSDate() };
+};
+
+export const createSlotTime = (slotIndex, date) => {
+  const day = date
+    ? DateTime.fromISO(String(date), { zone: OFFICIAL_TIME_ZONE })
+    : DateTime.now().setZone(OFFICIAL_TIME_ZONE);
+  if (!day.isValid || (date && day.toISODate() !== String(date))) {
+    throw new Error("Invalid reservation date.");
+  }
+  return day
     .startOf("day")
     .set({ hour: OPEN_HOUR, minute: 0, second: 0, millisecond: 0 })
     .plus({ minutes: slotIndex * SLOT_MINUTES })

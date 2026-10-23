@@ -10,6 +10,7 @@ import {
   checkinWithQr,
   extendReservation,
   getReservationMeta,
+  getSeatAvailability,
 } from "../controller/ReservationController.js";
 
 import { protect } from "../middleware/AuthMiddleware.js";
@@ -20,6 +21,12 @@ const router = express.Router();
 
 // Public meta — server time + booking window (no auth required)
 router.get("/meta", getReservationMeta);
+router.get(
+  "/availability",
+  protect,
+  requirePermission("reservation.create", "reservation.view", "reservation.view.all"),
+  getSeatAvailability
+);
 
 // ───────────── STUDENT ─────────────
 
@@ -95,7 +102,7 @@ router.get(
   "/seat/:seatId/slots",
   protect,
   requireUniversityVerification,
-  requirePermission("reservation.manage"),
+  requirePermission("reservation.create", "reservation.manage"),
   getSeatBookedSlots
 );
 

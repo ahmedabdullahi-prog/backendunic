@@ -27,12 +27,12 @@ export const getUser = catchAsync(async (req, res) => {
 });
 
 export const createUser = catchAsync(async (req, res) => {
-  const user = await adminService.createUser(req.body);
+  const user = await adminService.createUser(req.body, req.user._id);
   sendSuccess(res, { user, message: "User created successfully" }, 201);
 });
 
 export const updateUser = catchAsync(async (req, res) => {
-  const user = await adminService.updateUser(req.params.id, req.body);
+  const user = await adminService.updateUser(req.params.id, req.body, req.user._id);
   sendSuccess(res, { user, message: "User updated successfully" });
 });
 
@@ -53,7 +53,7 @@ export const updateUserStatus = catchAsync(async (req, res) => {
 });
 
 export const updateUserUniversityVerification = catchAsync(async (req, res) => {
-  const user = await adminService.updateUserUniversityVerification(req.params.id, req.body.universityVerified);
+  const user = await adminService.updateUserUniversityVerification(req.params.id, req.body.universityVerified, req.user._id);
   sendSuccess(res, { user, message: "University verification updated" });
 });
 

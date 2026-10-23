@@ -1,10 +1,7 @@
 import express from "express";
 import {
-  getAllSeats,
-  createSeat,
-  updateSeat,
-  deleteSeat,
-  } from "../controller/SeatController.js";
+  getSeats,
+} from "../controller/SeatController.js";
 
 import { protect } from "../middleware/AuthMiddleware.js";
 import { requirePermission } from "../middleware/Rbac.js";
@@ -16,7 +13,7 @@ const seatRoutes = express.Router();
 ───────────────────────────────────────────── */
 
 // Optional: you can remove protect if seats are fully public
-seatRoutes.get("/", protect, getAllSeats);
+seatRoutes.get("/", protect, getSeats);
 
 // seatRoutes.get("/:id", protect, getSeatById);
 

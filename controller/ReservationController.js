@@ -10,6 +10,7 @@ import {
   getSeatBookedSlotsService,
   getTodayReservationsService,
   getReservationMeta as getReservationMetaService,
+  getSeatAvailabilityService,
 } from "../services/reservation.service.js";
 
 // ─────────────────────────────
@@ -99,8 +100,12 @@ export const getMyQr = catchAsync(async (req, res) => {
 // Frontend: axios.get(`/api/reservation/seat/${seatId}/slots`) → res.data (array)
 // ─────────────────────────────
 export const getSeatBookedSlots = catchAsync(async (req, res) => {
-  const result = await getSeatBookedSlotsService(req.params.seatId);
+  const result = await getSeatBookedSlotsService(req.params.seatId, req.query.date);
   res.json(result);
+});
+
+export const getSeatAvailability = catchAsync(async (req, res) => {
+  res.json(await getSeatAvailabilityService(req.query.date, req.query.startTime, req.query.endTime));
 });
 
 // ─────────────────────────────

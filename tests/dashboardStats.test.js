@@ -1,27 +1,31 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  borrow: { countDocuments: vi.fn() },
+  borrow: { countDocuments: vi.fn(), find: vi.fn() },
   reservation: { countDocuments: vi.fn() },
   activityLog: {
     updateOne: vi.fn(),
     aggregate: vi.fn(),
     countDocuments: vi.fn(),
+    find: vi.fn(),
   },
-  bookView: { findOneAndUpdate: vi.fn() },
+  bookView: { findOneAndUpdate: vi.fn(), find: vi.fn() },
   countForUser: vi.fn(),
+  book: { findOne: vi.fn(), find: vi.fn() },
+  readingProgress: { find: vi.fn() },
 }));
 
 vi.mock("../model/Borrow.js", () => ({ default: mocks.borrow }));
 vi.mock("../model/Reservation.js", () => ({ default: mocks.reservation }));
 vi.mock("../model/ActivityLog.js", () => ({ default: mocks.activityLog }));
 vi.mock("../model/BookView.js", () => ({ default: mocks.bookView }));
-vi.mock("../model/Book.js", () => ({ default: {} }));
+vi.mock("../model/Book.js", () => ({ default: mocks.book }));
+vi.mock("../model/ReadingProgress.js", () => ({ default: mocks.readingProgress }));
 vi.mock("../services/notificationService.js", () => ({
   countForUser: mocks.countForUser,
 }));
 
-const { getDashboardStats, logBookView } = await import("../controller/dashboardcontroller.js");
+const { getDashboardStats, getRecentActivity, logBookView } = await import("../controller/dashboardcontroller.js");
 const { getUserStreakAndGoal, logActivity, getOfficialDateString } = await import("../services/activityLogService.js");
 
 const createRes = () => ({
@@ -35,6 +39,17 @@ const createRes = () => ({
     return this;
   }),
 });
+
+const queryResult = (records) => {
+  const query = {
+    sort: () => query,
+    limit: () => query,
+    populate: () => query,
+    select: () => query,
+    lean: () => Promise.resolve(records),
+  };
+  return query;
+};
 
 describe("Dashboard Stats and Activity Log", () => {
   beforeEach(() => {
@@ -110,6 +125,14 @@ describe("Dashboard Stats and Activity Log", () => {
         completedToday: 2,
         dailyGoal: 3,
       });
+      expect(mocks.borrow.countDocuments.mock.calls[0][0]).toEqual({
+        borrower: "user123",
+        status: { $in: ["active", "overdue"] },
+      });
+      const dueSoonQuery = mocks.borrow.countDocuments.mock.calls[1][0];
+      expect(dueSoonQuery.status).toBe("active");
+      expect(dueSoonQuery.dueDate.$gte).toBeInstanceOf(Date);
+      expect(dueSoonQuery.dueDate.$lte.getTime() - dueSoonQuery.dueDate.$gte.getTime()).toBe(3 * 24 * 60 * 60 * 1000);
     });
   });
 
@@ -117,6 +140,9 @@ describe("Dashboard Stats and Activity Log", () => {
     it("logs book view in both BookView and ActivityLog", async () => {
       mocks.bookView.findOneAndUpdate.mockResolvedValue({});
       mocks.activityLog.updateOne.mockResolvedValue({});
+      mocks.book.findOne.mockReturnValue({
+        select: () => ({ lean: async () => ({ _id: "507f191e810c19729de860ea" }) }),
+      });
 
       const req = {
         user: { _id: "507f1f77bcf86cd799439011" },
@@ -127,12 +153,47 @@ describe("Dashboard Stats and Activity Log", () => {
       await logBookView(req, res);
 
       expect(res.body).toEqual({ success: true });
+      expect(mocks.book.findOne).toHaveBeenCalledWith({
+        _id: "507f191e810c19729de860ea",
+        status: "active",
+      });
       expect(mocks.bookView.findOneAndUpdate).toHaveBeenCalled();
       expect(mocks.activityLog.updateOne).toHaveBeenCalledWith(
         expect.objectContaining({ type: "book_view" }),
         expect.anything(),
         { upsert: true }
       );
+    });
+
+    describe("GET /api/dashboard/recent-activity", () => {
+      it("returns only the authenticated student's real book and borrowing events", async () => {
+        const bookId = "507f191e810c19729de860ea";
+        const borrowId = "507f1f77bcf86cd799439012";
+        const occurredAt = new Date();
+        mocks.activityLog.find.mockReturnValue(queryResult([
+          { type: "book_view", refId: bookId, createdAt: occurredAt },
+          { type: "borrow", refId: borrowId, createdAt: occurredAt },
+          { type: "return", refId: borrowId, createdAt: occurredAt },
+        ]));
+        mocks.book.find.mockReturnValue(queryResult([{ _id: bookId, title: "Real Book" }]));
+        mocks.borrow.find.mockReturnValue(queryResult([
+          { _id: borrowId, book: { title: "Borrowed Book" } },
+        ]));
+
+        const res = createRes();
+        await getRecentActivity({ user: { _id: "user123" } }, res);
+
+        expect(mocks.activityLog.find).toHaveBeenCalledWith({ user: "user123" });
+        expect(mocks.borrow.find).toHaveBeenCalledWith({
+          _id: { $in: [borrowId, borrowId] },
+          borrower: "user123",
+        });
+        expect(res.body).toEqual(expect.arrayContaining([
+          expect.objectContaining({ type: "book_view", title: "Real Book", href: `/e-library/reader/${bookId}` }),
+          expect.objectContaining({ type: "borrow", title: "Borrowed Book" }),
+          expect.objectContaining({ type: "return", title: "Borrowed Book" }),
+        ]));
+      });
     });
   });
 });

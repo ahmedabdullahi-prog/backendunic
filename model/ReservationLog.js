@@ -22,7 +22,7 @@ const reservationLogSchema = new mongoose.Schema(
     },
     action: {
       type: String,
-      enum: ["created", "checkin", "reschedule", "extend", "cancel"],
+      enum: ["created", "checkin", "checkout", "reschedule", "extend", "cancel", "no_show"],
       required: true,
     },
     // Only set if a staff/admin performed the action on the user's behalf

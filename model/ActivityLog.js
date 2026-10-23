@@ -8,7 +8,7 @@ const activityLogSchema = new mongoose.Schema(
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     type: {
       type: String,
-      enum: ['borrow', 'reservation_checkin', 'book_view'],
+      enum: ['borrow', 'return', 'reservation_checkin', 'book_view'],
       required: true,
     },
     // Optional reference to the source document

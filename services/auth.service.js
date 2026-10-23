@@ -11,6 +11,7 @@ import { getCachedPermissions } from "../middleware/Rbac.js";
 import { getSocketEmitter } from "../socket/socketEmitter.js";
 import AppError from "../utils/AppError.js";
 import Registry from "../model/Registry.js";
+import { resolveUniversityVerification } from "../utils/universityVerification.js";
 import {
   normalizeGoogleCredentialInput,
   resolveGoogleClientIds,
@@ -416,7 +417,9 @@ export const authService = {
 
   // ─── Get Profile ────────────────────────────────────────────────────────────
   async me(userId) {
-    const user = await userRepository.findById(userId);
+    const user = await User.findById(userId)
+      .select("name fullName email avatar photo photoPublicId displayName phone department bio skills preferredLanguage role status provider isUniversityVerified universityVerified universityId lastLogin createdAt emailVerified isVerified")
+      .lean();
     if (!user) throw new AppError("User not found.", 404);
 
     // Gender lives only on Registry — look it up by the universityId
@@ -448,7 +451,7 @@ export const authService = {
       provider: user.provider,
       status: user.status,
       isVerified: user.emailVerified,
-      isUniversityVerified: user.isUniversityVerified,
+      isUniversityVerified: resolveUniversityVerification(user),
       universityId: user.universityId,
       gender,   // ← sourced from Registry, not User
       lastLogin: user.lastLogin,
@@ -521,7 +524,7 @@ export const authService = {
       role: user.role,
       permissions: await getCachedPermissions(user.role),
       isVerified: user.emailVerified,
-      isUniversityVerified: user.isUniversityVerified,
+      isUniversityVerified: resolveUniversityVerification(user),
       universityId: user.universityId,
       provider: user.provider,
     };
