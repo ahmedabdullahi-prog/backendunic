@@ -6,7 +6,12 @@ import Book from "../model/Book.js";
 import Reservation from "../model/Reservation.js";   // seat reservations
 import Borrow from "../model/Borrow.js";               // book holds/checkouts (there is no BookReservation model)
 import Registry from "../model/Registry.js";           // formerly UniversityStudent — now the shared registry
+import UniversityStudent from "../model/UniversityStudent.js";
+import Teacher from "../model/Teacher.js";
 import ReservationLog from "../model/ReservationLog.js";
+import { getOfficialNow, officialDateRange, officialTodayRange } from "../utils/officialtime.js";
+import { NO_SHOW_MINUTES } from "../utils/reservationPolicy.js";
+import { resolveUniversityVerification } from "../utils/universityVerification.js";
 import Exam from "../model/Exam.js";
 import Meeting from "../model/Meeting.js";
 import { getOnlineUsersCount } from "./OnlineUser.js";
@@ -46,6 +51,21 @@ const escapeRegex = (s = "") => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // exactly the CastError you hit. Normalizing `id` here fixes it for every
 // model that goes through `paginate`, not just users.
 const withId = (doc) => ({ id: String(doc._id), ...doc });
+const serializeReservationStudent = (user, registry = {}) => {
+  if (!user) return null;
+  return {
+    _id: user._id,
+    name: user.name || registry.fullName || null,
+    fullName: user.fullName || registry.fullName || user.name || null,
+    email: user.email || null,
+    universityId: user.universityId || registry.universityId || null,
+    avatar: user.avatar || null,
+    photo: user.photo || null,
+    department: user.department || registry.department || null,
+    phone: user.phone || null,
+    bio: user.bio || null,
+  };
+};
 
 // ✅ Defensive guard for any "get by id" lookup — turns a raw Mongoose
 // CastError (ugly 500 + stack trace) into a clean 400 when the frontend
@@ -55,6 +75,83 @@ const assertValidObjectId = (id, label = "id") => {
   if (!isValidObjectId(id)) {
     throw Object.assign(new Error(`Invalid ${label}`), { statusCode: 400 });
   }
+};
+
+const AUDITABLE_USER_FIELDS = [
+  "fullName",
+  "email",
+  "universityId",
+  "studentId",
+  "role",
+  "accountStatus",
+  "emailVerified",
+  "universityVerified",
+];
+const AUDIT_FIELD_BY_ACTION = {
+  role_changed: "role",
+  account_suspended: "accountStatus",
+  account_banned: "accountStatus",
+  account_status_changed: "accountStatus",
+  university_verified: "universityVerified",
+  university_unverified: "universityVerified",
+};
+
+const buildAuditChanges = (before, after, fields = AUDITABLE_USER_FIELDS) =>
+  fields
+    .filter((field) => (before?.[field] ?? null) !== (after?.[field] ?? null))
+    .map((field) => ({
+      field,
+      from: before?.[field] ?? null,
+      to: after?.[field] ?? null,
+    }));
+
+const serializeUserAuditLogs = (logs) =>
+  logs.map((log) => {
+    const rawDetails = log.details || {};
+    const fields = new Set(AUDITABLE_USER_FIELDS);
+    const changes = Array.isArray(rawDetails.changes)
+      ? rawDetails.changes
+        .filter((change) => fields.has(change.field))
+        .map(({ field, from, to }) => ({ field, from: from ?? null, to: to ?? null }))
+      : [];
+    const actionField = AUDIT_FIELD_BY_ACTION[log.action];
+    if (!changes.length && actionField && ("from" in rawDetails || "to" in rawDetails)) {
+      changes.push({
+        field: actionField,
+        from: rawDetails.from ?? null,
+        to: rawDetails.to ?? null,
+      });
+    }
+
+    const details = {};
+    if (changes.length) details.changes = changes;
+    for (const field of ["provider", "lastLogin", "deletedAt"]) {
+      if (["string", "number"].includes(typeof rawDetails[field]) || rawDetails[field] instanceof Date) {
+        details[field] = rawDetails[field];
+      }
+    }
+
+    return {
+      id: String(log._id),
+      action: log.action,
+      details,
+      createdAt: log.createdAt || null,
+      performedBy: log.performedBy
+        ? {
+          id: log.performedBy._id ? String(log.performedBy._id) : null,
+          name: log.performedBy.fullName || log.performedBy.name || null,
+        }
+        : null,
+    };
+  });
+
+const getSafeUserAuditLogs = async (id) => {
+  const logs = await AuditLog.find({ userId: id })
+    .sort({ createdAt: -1 })
+    .limit(30)
+    .populate("performedBy", "name fullName")
+    .lean();
+  return serializeUserAuditLogs(logs);
 };
 
 const paginate = async (Model, filter, { page = 1, limit = 10, sortBy = "createdAt", sortDir = "desc" } = {}) => {
@@ -441,65 +538,258 @@ export const getAnalytics = async () => {
 };
 
 // ─── Users ──────────────────────────────────────────────────────────────────
-export const listUsers = async (query) => {
-  const { search, role, status, page = 1, limit = 10 } = query;
-  const filter = {};
-  if (role && role !== "all") filter.role = role;
-  if (status && status !== "all") filter.$or = [{ status }, { accountStatus: status }];
-  if (search) {
-    const re = new RegExp(escapeRegex(search), "i");
-    filter.$or = [{ name: re }, { fullName: re }, { email: re }];
+export const listUsers = async (query = {}) => {
+  const { search = "", role, status, accountStatus, emailVerified, universityVerified } = query;
+  const safePage = Math.max(1, Number(query.page) || 1);
+  const safeLimit = Math.min(100, Math.max(1, Number(query.limit) || 10));
+  const andFilters = [];
+  if (role && role !== "all") andFilters.push({ role });
+
+  const requestedStatus = accountStatus || status;
+  if (requestedStatus && requestedStatus !== "all") {
+    andFilters.push({ $or: [{ status: requestedStatus }, { accountStatus: requestedStatus }] });
   }
-  const result = await paginate(User, filter, { page, limit });
+
+  if (emailVerified === "true" || emailVerified === true) {
+    andFilters.push({ $or: [{ emailVerified: true }, { isVerified: true }] });
+  } else if (emailVerified === "false" || emailVerified === false) {
+    andFilters.push({
+      $or: [
+        { $and: [{ emailVerified: false }, { isVerified: { $ne: true } }] },
+        { $and: [{ isVerified: false }, { emailVerified: { $ne: true } }] },
+      ],
+    });
+  }
+
+  if (universityVerified === "true" || universityVerified === true) {
+    andFilters.push({ $or: [{ isUniversityVerified: true }, { universityVerified: true }] });
+  } else if (universityVerified === "false" || universityVerified === false) {
+    andFilters.push({
+      $and: [
+        { $or: [{ isUniversityVerified: false }, { universityVerified: false }] },
+        { isUniversityVerified: { $ne: true }, universityVerified: { $ne: true } },
+      ],
+    });
+  }
+
+  const normalizedSearch = String(search).trim();
+  if (normalizedSearch) {
+    const re = new RegExp(escapeRegex(normalizedSearch), "i");
+    andFilters.push({
+      $or: [
+        { name: re },
+        { fullName: re },
+        { displayName: re },
+        { email: re },
+        { universityId: re },
+        { studentId: re },
+      ],
+    });
+  }
+
+  const filter = andFilters.length ? { $and: andFilters } : {};
+  const sortableFields = new Set(["createdAt", "name", "fullName", "email", "role", "status", "accountStatus", "lastLogin"]);
+  const sortBy = sortableFields.has(query.sortBy) ? query.sortBy : "createdAt";
+  const sort = { [sortBy]: query.sortDir === "asc" ? 1 : -1 };
+  const skip = (safePage - 1) * safeLimit;
+  const userFields = "_id name fullName displayName email role status accountStatus emailVerified isVerified isUniversityVerified universityVerified universityId studentId avatar photo lastLogin createdAt";
+
+  const [users, total] = await Promise.all([
+    User.find(filter).select(userFields).sort(sort).skip(skip).limit(safeLimit).lean(),
+    User.countDocuments(filter),
+  ]);
+  const verificationRows = users.map((user) => {
+    const verification = resolveUniversityVerification(user);
+    const fullName = user.fullName || user.name || user.displayName || "";
+    const universityId = user.universityId || user.studentId || null;
+    return withId({
+      _id: user._id,
+      fullName,
+      name: user.name || fullName,
+      email: user.email,
+      universityId,
+      studentId: universityId,
+      avatar: user.avatar || user.photo || null,
+      role: user.role,
+      status: user.status,
+      accountStatus: user.accountStatus || user.status || null,
+      emailVerified: user.emailVerified ?? user.isVerified ?? null,
+      isUniversityVerified: verification,
+      universityVerified: verification,
+      lastLogin: user.lastLogin || null,
+      createdAt: user.createdAt || null,
+    });
+  });
   const stats = {
     total: await User.countDocuments({}),
     active: await User.countDocuments({ $or: [{ status: "active" }, { accountStatus: "active" }] }),
   };
-  return { ...result, stats };
+  return {
+    data: verificationRows,
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      totalPages: Math.ceil(total / safeLimit) || 1,
+    },
+    stats,
+  };
 };
 
 export const getUserById = async (id) => {
   assertValidObjectId(id, "user id");
 
   const user = await User.findById(id)
-    .select("-refreshTokens -lockUntil -verificationOTP -verificationOTPExpires -passwordResetOTP -passwordResetOTPExpires")
-    .populate("registryId", "fullName universityId semester gender department role isClaimed")
+    .select("_id name fullName displayName email role status accountStatus emailVerified isVerified isUniversityVerified universityVerified universityId studentId registryId department avatar photo provider googleId loginAttempts devices createdAt updatedAt lastLogin")
     .lean();
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
 
-  const [totalReservations, activeReservations, cancelledReservations, noShows, auditLogs] =
+  const registryFilters = [];
+  if (user.registryId) registryFilters.push({ _id: user.registryId });
+  registryFilters.push({ claimedBy: user._id });
+  if (resolveUniversityVerification(user) === true && (user.universityId || user.studentId)) {
+    registryFilters.push({ universityId: user.universityId || user.studentId });
+  }
+
+  const [totalReservations, activeReservations, cancelledReservations, noShows, auditLogs, registryRecord] =
     await Promise.all([
       Reservation.countDocuments({ user: id }),
       Reservation.countDocuments({ user: id, status: "active" }),
       Reservation.countDocuments({ user: id, status: "cancelled" }),
       Reservation.countDocuments({ user: id, status: "no_show" }),
-      AuditLog.find({ userId: id })
-        .sort({ createdAt: -1 })
-        .limit(30)
-        .populate("performedBy", "name")
-        .lean(),
+      getSafeUserAuditLogs(id),
+      registryFilters.length
+        ? Registry.findOne({ $or: registryFilters })
+          .select("fullName universityId semester gender department role status")
+          .lean()
+        : null,
     ]);
 
+  let academicProfile = null;
+  if (registryRecord && user.role === "student" && registryRecord.role === "student") {
+    academicProfile = await UniversityStudent.findOne({ registryId: registryRecord._id })
+      .select("classes enrolledCourses")
+      .populate({
+        path: "classes",
+        select: "classCode semester academicYear section courseId",
+        populate: { path: "courseId", select: "courseCode title department" },
+      })
+      .populate("enrolledCourses", "courseCode title department semester")
+      .lean();
+  } else if (registryRecord && user.role === "teacher" && registryRecord.role === "teacher") {
+    academicProfile = await Teacher.findOne({ registryId: registryRecord._id })
+      .select("office specialization qualifications employmentType hireDate courses classes")
+      .populate({
+        path: "classes",
+        select: "classCode semester academicYear section courseId",
+        populate: { path: "courseId", select: "courseCode title department" },
+      })
+      .populate("courses", "courseCode title department semester")
+      .lean();
+  }
+
   const { registryId, ...userDoc } = user;
+  const universityVerification = resolveUniversityVerification(userDoc);
+  const safeUser = {
+    _id: userDoc._id,
+    name: userDoc.name || userDoc.fullName || userDoc.displayName || "",
+    fullName: userDoc.fullName || userDoc.name || userDoc.displayName || "",
+    displayName: userDoc.displayName || null,
+    email: userDoc.email || null,
+    role: userDoc.role || null,
+    status: userDoc.status || null,
+    accountStatus: userDoc.accountStatus || userDoc.status || null,
+    emailVerified: userDoc.emailVerified ?? userDoc.isVerified ?? null,
+    isVerified: userDoc.isVerified ?? userDoc.emailVerified ?? null,
+    isUniversityVerified: universityVerification,
+    universityVerified: universityVerification,
+    universityId: userDoc.universityId || userDoc.studentId || null,
+    avatar: userDoc.avatar || userDoc.photo || null,
+    photo: userDoc.photo || userDoc.avatar || null,
+    department: userDoc.department || null,
+    provider: userDoc.provider || null,
+    googleId: userDoc.googleId || null,
+    loginAttempts: userDoc.loginAttempts ?? 0,
+    devices: Array.isArray(userDoc.devices)
+      ? userDoc.devices.map(({ deviceId, userAgent, lastActive }) => ({ deviceId, userAgent, lastActive }))
+      : [],
+    createdAt: userDoc.createdAt || null,
+    updatedAt: userDoc.updatedAt || null,
+    lastLogin: userDoc.lastLogin || null,
+  };
+
+  const linkedRegistry =
+    registryRecord && registryRecord.role === user.role
+      ? {
+        universityId: registryRecord.universityId || userDoc.universityId || userDoc.studentId || null,
+        fullName: registryRecord.fullName || null,
+        role: registryRecord.role,
+        department: registryRecord.department || userDoc.department || null,
+        semester: registryRecord.role === "student" ? registryRecord.semester ?? null : null,
+        gender: registryRecord.gender || null,
+        status: registryRecord.status || null,
+        classes: (academicProfile?.classes || []).filter(Boolean).map((item) => ({
+          classCode: item.classCode || null,
+          section: item.section || null,
+          academicYear: item.academicYear || null,
+          semester: item.semester ?? null,
+          course: item.courseId
+            ? {
+              courseCode: item.courseId.courseCode || null,
+              title: item.courseId.title || null,
+              department: item.courseId.department || null,
+            }
+            : null,
+        })),
+        courses: (academicProfile?.enrolledCourses || academicProfile?.courses || [])
+          .filter(Boolean)
+          .map((course) => ({
+            courseCode: course.courseCode || null,
+            title: course.title || null,
+            department: course.department || null,
+            semester: course.semester ?? null,
+          })),
+        specialization: academicProfile?.specialization || null,
+        office: academicProfile?.office || null,
+        qualifications: academicProfile?.qualifications || [],
+        employmentType: academicProfile?.employmentType || null,
+        hireDate: academicProfile?.hireDate || null,
+      }
+      : null;
 
   return {
-    user: withId(userDoc),
-    registry: registryId || null,
+    user: withId(safeUser),
+    registry: linkedRegistry,
     analytics: { totalReservations, activeReservations, cancelledReservations, noShows },
     auditLogs,
   };
 };
 
-export const createUser = async (payload) => {
+export const createUser = async (payload, performedBy = null) => {
   if (payload.fullName && !payload.name) payload.name = payload.fullName;
   if (payload.universityVerified !== undefined) payload.isUniversityVerified = payload.universityVerified;
 
   const user = new User(payload);
   await user.save();
+  const fullName = user.fullName || user.name || null;
+  await AuditLog.create({
+    userId: user._id,
+    action: "user_created",
+    details: {
+      changes: [
+        { field: "fullName", from: null, to: fullName },
+        { field: "email", from: null, to: user.email || null },
+        { field: "universityId", from: null, to: user.universityId || null },
+        { field: "role", from: null, to: user.role || null },
+        { field: "accountStatus", from: null, to: user.accountStatus || user.status || null },
+      ],
+    },
+    performedBy,
+  });
   return user;
 };
 
-export const updateUser = async (id, payload) => {
+export const updateUser = async (id, payload, performedBy = null) => {
   if (payload.fullName && !payload.name) payload.name = payload.fullName;
   if (payload.universityVerified !== undefined) payload.isUniversityVerified = payload.universityVerified;
 
@@ -507,8 +797,36 @@ export const updateUser = async (id, payload) => {
     payload.password = await bcrypt.hash(payload.password, 12);
   }
 
+  const before = await User.findById(id)
+    .select("name fullName email universityId studentId role status accountStatus emailVerified isVerified isUniversityVerified universityVerified")
+    .lean();
+  if (!before) throw Object.assign(new Error("User not found"), { statusCode: 404 });
+
   const user = await User.findByIdAndUpdate(id, payload, { returnDocument: "after", runValidators: true });
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
+  const changes = buildAuditChanges(
+    {
+      fullName: before.fullName || before.name || null,
+      email: before.email || null,
+      universityId: before.universityId || before.studentId || null,
+      role: before.role || null,
+      accountStatus: before.accountStatus || before.status || null,
+      emailVerified: before.emailVerified ?? before.isVerified ?? null,
+      universityVerified: resolveUniversityVerification(before),
+    },
+    {
+      fullName: user.fullName || user.name || null,
+      email: user.email || null,
+      universityId: user.universityId || user.studentId || null,
+      role: user.role || null,
+      accountStatus: user.accountStatus || user.status || null,
+      emailVerified: user.emailVerified ?? user.isVerified ?? null,
+      universityVerified: resolveUniversityVerification(user),
+    },
+  );
+  if (changes.length) {
+    await AuditLog.create({ userId: user._id, action: "user_updated", details: { changes }, performedBy });
+  }
   return user;
 };
 
@@ -527,8 +845,14 @@ export const updateUserRole = async (id, role, requestingAdminId) => {
   const validRole = await Role.findOne({ name: clean });
   if (!validRole) throw Object.assign(new Error("Invalid role"), { statusCode: 400 });
 
+  const before = await User.findById(id).select("role").lean();
+  if (!before) throw Object.assign(new Error("User not found"), { statusCode: 404 });
   const user = await User.findByIdAndUpdate(id, { role: clean }, { returnDocument: "after" });
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
+  const changes = buildAuditChanges({ role: before.role }, { role: user.role }, ["role"]);
+  if (changes.length) {
+    await AuditLog.create({ userId: user._id, action: "role_changed", details: { changes }, performedBy: requestingAdminId });
+  }
   return user;
 };
 
@@ -557,31 +881,83 @@ export const updateUserStatus = async (id, status, requestingAdminId, reason) =>
   if (String(id) === String(requestingAdminId)) {
     throw Object.assign(new Error("You cannot change your own account status."), { statusCode: 403 });
   }
+  const before = await User.findById(id).select("status accountStatus").lean();
+  if (!before) throw Object.assign(new Error("User not found"), { statusCode: 404 });
   const user = await User.findByIdAndUpdate(
     id,
     { accountStatus: status, status, statusReason: reason || undefined },
     { returnDocument: "after" }
   );
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
+  const previousStatus = before.accountStatus || before.status || null;
+  const nextStatus = user.accountStatus || user.status || null;
+  const changes = buildAuditChanges({ accountStatus: previousStatus }, { accountStatus: nextStatus }, ["accountStatus"]);
+  if (changes.length) {
+    const action = nextStatus === "suspended"
+      ? "account_suspended"
+      : nextStatus === "banned"
+        ? "account_banned"
+        : "account_status_changed";
+    await AuditLog.create({ userId: user._id, action, details: { changes }, performedBy: requestingAdminId });
+  }
   return user;
 };
 
-export const updateUserUniversityVerification = async (id, universityVerified) => {
+export const updateUserUniversityVerification = async (id, universityVerified, performedBy = null) => {
+  const before = await User.findById(id).select("isUniversityVerified universityVerified").lean();
+  if (!before) throw Object.assign(new Error("User not found"), { statusCode: 404 });
   const user = await User.findByIdAndUpdate(id, { isUniversityVerified: !!universityVerified }, { returnDocument: "after" });
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
+  const previousValue = resolveUniversityVerification(before);
+  const nextValue = resolveUniversityVerification(user);
+  const changes = buildAuditChanges(
+    { universityVerified: previousValue },
+    { universityVerified: nextValue },
+    ["universityVerified"],
+  );
+  if (changes.length) {
+    await AuditLog.create({
+      userId: user._id,
+      action: nextValue ? "university_verified" : "university_unverified",
+      details: { changes },
+      performedBy,
+    });
+  }
   return user;
 };
 
 export const bulkUpdateUsers = async ({ ids, action, value }, requestingAdminId) => {
   const targetIds = (ids || []).filter((id) => String(id) !== String(requestingAdminId));
+  const beforeUsers = await User.find({ _id: { $in: targetIds } })
+    .select("_id status accountStatus isUniversityVerified universityVerified")
+    .lean();
+  let result;
   switch (action) {
     case "softDelete":
-      return User.updateMany({ _id: { $in: targetIds } }, { accountStatus: "banned", status: "banned" });
+      result = await User.updateMany({ _id: { $in: targetIds } }, { accountStatus: "banned", status: "banned" });
+      break;
     case "activate":
-      return User.updateMany({ _id: { $in: targetIds } }, { accountStatus: "active", status: "active" });
+      result = await User.updateMany({ _id: { $in: targetIds } }, { accountStatus: "active", status: "active" });
+      break;
     default:
       throw Object.assign(new Error(`Unknown bulk action: ${action}`), { statusCode: 400 });
   }
+  const nextStatus = action === "activate" ? "active" : "banned";
+  const statusChanges = beforeUsers
+    .map((user) => ({
+      userId: user._id,
+      from: user.accountStatus || user.status || null,
+      to: nextStatus,
+    }))
+    .filter((change) => change.from !== change.to)
+    .map(({ userId, from, to }) => ({
+      userId,
+      action: to === "banned" ? "account_banned" : "account_status_changed",
+      details: { changes: [{ field: "accountStatus", from, to }] },
+      performedBy: requestingAdminId,
+    }));
+  if (statusChanges.length) await AuditLog.insertMany(statusChanges);
+  return result;
 };
 
 export const deleteUser = async (id, requestingAdminId) => {
@@ -590,11 +966,16 @@ export const deleteUser = async (id, requestingAdminId) => {
   }
   const user = await User.findByIdAndDelete(id);
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
+  await AuditLog.create({
+    userId: user._id,
+    action: "user_deleted",
+    details: { deletedAt: new Date() },
+    performedBy: requestingAdminId,
+  });
   return user;
 };
 
-export const getUserAuditLogs = async (id) =>
-  AuditLog.find({ userId: id }).sort({ createdAt: -1 }).populate("performedBy", "name").lean();
+export const getUserAuditLogs = getSafeUserAuditLogs;
 
 // ─── University Students (now backed by the shared Registry model) ─────────
 // NOTE: Registry has no `status` or `faculty` field, and `role` is the only
@@ -711,14 +1092,13 @@ export const listReservations = async (query) => {
   const filter = {};
   if (status && status !== "all") filter.status = status;
 
-  // Date window: today | week (last 7 days) | all
+  // Date window boundaries are expressed in the library's official timezone.
   if (date === "today") {
-    const start = new Date(); start.setHours(0, 0, 0, 0);
-    const end = new Date(); end.setHours(23, 59, 59, 999);
-    filter.startTime = { $gte: start, $lte: end };
+    const { start, end } = officialTodayRange();
+    filter.startTime = { $gte: start, $lt: end };
   } else if (date === "week") {
-    const start = new Date(); start.setDate(start.getDate() - 7); start.setHours(0, 0, 0, 0);
-    filter.startTime = { $gte: start };
+    const today = officialTodayRange();
+    filter.startTime = { $gte: new Date(today.start.getTime() - 6 * 24 * 60 * 60 * 1000), $lt: today.end };
   }
 
   // Zone filter via seat ids
@@ -730,13 +1110,19 @@ export const listReservations = async (query) => {
   // Search by student name / email / studentId or seat number
   if (search && String(search).trim()) {
     const re = new RegExp(escapeRegex(String(search).trim()), "i");
-    const [matchedUsers, matchedSeats] = await Promise.all([
+    const [matchedUsers, matchedSeats, registryMatches] = await Promise.all([
       User.find({
-        $or: [{ fullName: re }, { name: re }, { email: re }, { studentId: re }],
+        $or: [{ fullName: re }, { name: re }, { email: re }, { universityId: re }, { studentId: re }],
       }).select("_id").lean(),
       Seat.find({ seatNumber: re }).select("_id").lean(),
+      Registry.find({ universityId: re, role: "student", claimedBy: { $ne: null } })
+        .select("claimedBy")
+        .lean(),
     ]);
-    const userIds = matchedUsers.map((u) => u._id);
+    const userIds = [...new Set([
+      ...matchedUsers.map((u) => String(u._id)),
+      ...registryMatches.map((entry) => String(entry.claimedBy)),
+    ])];
     const seatIds = matchedSeats.map((s) => s._id);
     filter.$or = [
       ...(userIds.length ? [{ user: { $in: userIds } }] : []),
@@ -746,21 +1132,46 @@ export const listReservations = async (query) => {
     if (!filter.$or.length) filter._id = null;
   }
 
-  const skip = (Number(page) - 1) * Number(limit);
-  const sort = { [sortBy]: sortDir === "asc" ? 1 : -1 };
+  const safePage = Math.max(1, Number(page) || 1);
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 10));
+  const sortableFields = new Set(["startTime", "endTime", "status", "createdAt"]);
+  const safeSortBy = sortableFields.has(sortBy) ? sortBy : "startTime";
+  const skip = (safePage - 1) * safeLimit;
+  const sort = { [safeSortBy]: sortDir === "asc" ? 1 : -1 };
+  const reservationFields = "_id user seat startTime endTime status createdAt updatedAt checkedInAt checkedOutAt cancelledAt cancellationReason";
 
   const [raw, total] = await Promise.all([
     Reservation.find(filter)
+      .select(reservationFields)
       .sort(sort)
       .skip(skip)
-      .limit(Number(limit))
-      .populate("user", "fullName name email studentId avatar")
+      .limit(safeLimit)
+      .populate("user", "fullName name email studentId universityId avatar photo department phone")
       .populate("seat", "seatNumber zone floor")
       .lean(),
     Reservation.countDocuments(filter),
   ]);
 
-  const data = raw.map(withId);
+  const usersNeedingRegistry = raw
+    .map((reservation) => reservation.user)
+    .filter((user) => user && (!user.universityId || !user.fullName || !user.department));
+  const registryByUserId = new Map();
+  if (usersNeedingRegistry.length) {
+    const registryRows = await Registry.find({
+      claimedBy: { $in: usersNeedingRegistry.map((user) => user._id) },
+      role: "student",
+    })
+      .select("claimedBy universityId fullName department")
+      .lean();
+    registryRows.forEach((registry) => registryByUserId.set(String(registry.claimedBy), registry));
+  }
+  const data = raw.map((reservation) => {
+    if (reservation.user) {
+      const registry = registryByUserId.get(String(reservation.user._id));
+      reservation.user = serializeReservationStudent(reservation.user, registry);
+    }
+    return withId(reservation);
+  });
   const stats = {
     total: await Reservation.countDocuments({}),
     active: await Reservation.countDocuments({ status: "active" }),
@@ -770,10 +1181,10 @@ export const listReservations = async (query) => {
   return {
     data,
     pagination: {
-      page: Number(page),
-      limit: Number(limit),
+      page: safePage,
+      limit: safeLimit,
       total,
-      totalPages: Math.ceil(total / Number(limit)) || 1,
+      totalPages: Math.ceil(total / safeLimit) || 1,
     },
     stats,
   };
@@ -781,13 +1192,21 @@ export const listReservations = async (query) => {
 
 /** Stats for Seat Reservations page cards */
 export const getSeatReservationStats = async () => {
-  const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
-  const todayEnd = new Date(); todayEnd.setHours(23, 59, 59, 999);
+  const { start: todayStart, end: todayEnd } = officialTodayRange();
+  const now = getOfficialNow();
+  const pendingCutoff = new Date(now.getTime() - NO_SHOW_MINUTES * 60_000);
 
   const [todayTotal, activeNow, pending, cancelled, completed] = await Promise.all([
-    Reservation.countDocuments({ startTime: { $gte: todayStart, $lte: todayEnd } }),
-    Reservation.countDocuments({ status: "active" }),
-    Reservation.countDocuments({ status: "pending" }),
+    Reservation.countDocuments({
+      startTime: { $gte: todayStart, $lt: todayEnd },
+      $or: [
+        { status: "completed" },
+        { status: "active", endTime: { $gt: now } },
+        { status: "pending", startTime: { $gt: pendingCutoff }, endTime: { $gt: now } },
+      ],
+    }),
+    Reservation.countDocuments({ status: "active", startTime: { $lte: now }, endTime: { $gt: now } }),
+    Reservation.countDocuments({ status: "pending", startTime: { $gt: pendingCutoff }, endTime: { $gt: now } }),
     Reservation.countDocuments({ status: "cancelled" }),
     Reservation.countDocuments({ status: "completed" }),
   ]);
@@ -796,9 +1215,30 @@ export const getSeatReservationStats = async () => {
 };
 
 export const getReservationById = async (id) => {
-  const r = await Reservation.findById(id).populate("user").populate("seat").lean();
+  assertValidObjectId(id, "reservation id");
+  const reservationFields = "_id user seat startTime endTime status createdAt updatedAt checkedInAt checkedOutAt cancelledAt cancellationReason extensionCount lastExtendedAt";
+  const [r, history] = await Promise.all([
+    Reservation.findById(id)
+      .select(reservationFields)
+      .populate("user", "fullName name email studentId universityId avatar photo department phone bio")
+      .populate("seat", "seatNumber zone floor")
+      .lean(),
+    ReservationLog.find({ reservation: id })
+      .select("action createdAt admin")
+      .sort({ createdAt: 1 })
+      .populate("admin", "fullName name email")
+      .lean(),
+  ]);
   if (!r) throw Object.assign(new Error("Reservation not found"), { statusCode: 404 });
-  return r;
+  if (r.user && (!r.user.universityId || !r.user.fullName || !r.user.department)) {
+    const registry = await Registry.findOne({ claimedBy: r.user._id, role: "student" })
+      .select("universityId fullName department")
+      .lean();
+    r.user = serializeReservationStudent(r.user, registry);
+  } else if (r.user) {
+    r.user = serializeReservationStudent(r.user);
+  }
+  return { ...r, history };
 };
 
 export const cancelReservation = async (id, reason) => {
@@ -812,12 +1252,12 @@ export const cancelReservation = async (id, reason) => {
 };
 
 export const markNoShow = async (id) => {
-  const r = await Reservation.findByIdAndUpdate(
-    id,
-    { status: "no_show", cancelledAt: new Date(), cancelReason: "no_show" },
+  const r = await Reservation.findOneAndUpdate(
+    { _id: id, status: "pending" },
+    { $set: { status: "no_show", cancelledAt: new Date(), cancelReason: "no_show" } },
     { returnDocument: "after" }
   ).populate("user", "fullName name email studentId").populate("seat", "seatNumber zone floor");
-  if (!r) throw Object.assign(new Error("Reservation not found"), { statusCode: 404 });
+  if (!r) throw Object.assign(new Error("Pending reservation not found"), { statusCode: 404 });
 
   if (r.seat?._id) {
     await Seat.findByIdAndUpdate(r.seat._id, {
@@ -861,18 +1301,12 @@ const buildCheckinWarnings = (r) => {
 export const adminCheckinReservation = async (id, adminId = null) => {
   assertValidObjectId(id, "reservation id");
 
-  const r = await Reservation.findById(id).populate("seat");
-  if (!r) throw Object.assign(new Error("Reservation not found"), { statusCode: 404 });
-  if (!["pending", "active"].includes(r.status)) {
-    throw Object.assign(new Error("Reservation is not in a checkable state"), { statusCode: 400 });
-  }
-  if (r.checkedInAt) {
-    throw Object.assign(new Error("Student is already checked in"), { statusCode: 400 });
-  }
-
-  r.checkedInAt = new Date();
-  r.status = "active";
-  await r.save();
+  const r = await Reservation.findOneAndUpdate(
+    { _id: id, status: "pending", checkedInAt: { $exists: false } },
+    { $set: { checkedInAt: new Date(), status: "active" } },
+    { returnDocument: "after" }
+  ).populate("seat");
+  if (!r) throw Object.assign(new Error("Reservation is not in a checkable state"), { statusCode: 400 });
 
   if (r.seat?._id) {
     await Seat.findByIdAndUpdate(r.seat._id, {
@@ -902,18 +1336,12 @@ export const adminCheckinReservation = async (id, adminId = null) => {
 export const adminCheckoutReservation = async (id, adminId = null) => {
   assertValidObjectId(id, "reservation id");
 
-  const r = await Reservation.findById(id).populate("seat");
-  if (!r) throw Object.assign(new Error("Reservation not found"), { statusCode: 404 });
-  if (!r.checkedInAt) {
-    throw Object.assign(new Error("Reservation was never checked in"), { statusCode: 400 });
-  }
-  if (r.checkedOutAt) {
-    throw Object.assign(new Error("Student is already checked out"), { statusCode: 400 });
-  }
-
-  r.checkedOutAt = new Date();
-  r.status = "completed";
-  await r.save();
+  const r = await Reservation.findOneAndUpdate(
+    { _id: id, status: "active", checkedInAt: { $exists: true }, checkedOutAt: { $exists: false } },
+    { $set: { checkedOutAt: new Date(), status: "completed" } },
+    { returnDocument: "after" }
+  ).populate("seat");
+  if (!r) throw Object.assign(new Error("Active checked-in reservation not found"), { statusCode: 400 });
 
   if (r.seat?._id) {
     await Seat.findByIdAndUpdate(r.seat._id, {
@@ -1033,31 +1461,33 @@ export const getQrStats = async () => {
 export const listSeats = async (query) => {
   const { page = 1, limit = 10, status, zone, search = "", sortBy = "seatNumber", sortDir = "asc" } = query;
   const filter = {};
-  if (status && status !== "all") filter.status = status;
+  if (status && status !== "all") filter.isActive = status === "active";
   if (zone && zone !== "all") filter.zone = zone;
   if (search && String(search).trim()) {
     const re = new RegExp(escapeRegex(String(search).trim()), "i");
     filter.seatNumber = re;
   }
 
-  const skip = (Number(page) - 1) * Number(limit);
-  const sort = { [sortBy]: sortDir === "asc" ? 1 : -1 };
-
-  const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
-  const todayEnd = new Date(); todayEnd.setHours(23, 59, 59, 999);
+  const safePage = Math.max(1, Number(page) || 1);
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 10));
+  const safeSortBy = ["seatNumber", "zone", "isActive", "createdAt"].includes(sortBy) ? sortBy : "seatNumber";
+  const skip = (safePage - 1) * safeLimit;
+  const sort = { [safeSortBy]: sortDir === "asc" ? 1 : -1 };
+  const { start: todayStart, end: todayEnd } = officialTodayRange();
+  const now = getOfficialNow();
+  const pendingCutoff = new Date(now.getTime() - NO_SHOW_MINUTES * 60_000);
 
   const [seats, total] = await Promise.all([
-    Seat.find(filter).sort(sort).skip(skip).limit(Number(limit)).lean(),
+    Seat.find(filter).sort(sort).skip(skip).limit(safeLimit).lean(),
     Seat.countDocuments(filter),
   ]);
 
   const seatIds = seats.map((s) => s._id);
 
-  // Total reservations per seat + active slots today
-  const [totalAgg, activeTodayAgg] = await Promise.all([
+  const [historyAgg, todayAgg, currentAndNext] = await Promise.all([
     seatIds.length
       ? Reservation.aggregate([
-        { $match: { seat: { $in: seatIds } } },
+        { $match: { seat: { $in: seatIds }, status: { $in: ["completed", "cancelled", "no_show"] } } },
         { $group: { _id: "$seat", count: { $sum: 1 } } },
       ])
       : [],
@@ -1066,39 +1496,81 @@ export const listSeats = async (query) => {
         {
           $match: {
             seat: { $in: seatIds },
-            status: { $in: ["pending", "active"] },
-            startTime: { $lte: todayEnd },
-            endTime: { $gte: todayStart },
+            startTime: { $gte: todayStart, $lt: todayEnd },
+            $or: [
+              { status: "completed" },
+              { status: "active", endTime: { $gt: now } },
+              { status: "pending", startTime: { $gt: pendingCutoff }, endTime: { $gt: now } },
+            ],
           },
         },
         { $group: { _id: "$seat", count: { $sum: 1 } } },
       ])
       : [],
+    seatIds.length
+      ? Reservation.find({
+        seat: { $in: seatIds },
+        endTime: { $gt: now },
+        $or: [
+          { status: "active" },
+          { status: "pending", startTime: { $gt: pendingCutoff } },
+        ],
+      })
+        .select("seat startTime endTime status")
+        .sort({ startTime: 1 })
+        .lean()
+      : [],
   ]);
 
-  const totalMap = Object.fromEntries(totalAgg.map((r) => [String(r._id), r.count]));
-  const activeMap = Object.fromEntries(activeTodayAgg.map((r) => [String(r._id), r.count]));
+  const historyMap = Object.fromEntries(historyAgg.map((r) => [String(r._id), r.count]));
+  const todayMap = Object.fromEntries(todayAgg.map((r) => [String(r._id), r.count]));
+  const nowBySeat = new Map();
+  const nextBySeat = new Map();
+  for (const reservation of currentAndNext) {
+    const key = String(reservation.seat);
+    if (
+      reservation.status === "active" &&
+      reservation.startTime <= now &&
+      reservation.endTime > now
+    ) {
+      nowBySeat.set(key, reservation);
+    } else if (!nextBySeat.has(key) && reservation.startTime >= now) {
+      nextBySeat.set(key, reservation);
+    } else if (
+      reservation.status === "pending" &&
+      reservation.startTime < now &&
+      reservation.startTime > pendingCutoff &&
+      !nextBySeat.has(key)
+    ) {
+      nextBySeat.set(key, reservation);
+    }
+  }
 
-  const data = seats.map((s) =>
-    withId({
+  const data = seats.map((s) => {
+    const seatKey = String(s._id);
+    const booking = nowBySeat.get(seatKey) || nextBySeat.get(seatKey);
+    return withId({
       ...s,
-      totalReservations: totalMap[String(s._id)] ?? 0,
-      activeSlotsToday: activeMap[String(s._id)] ?? 0,
-    })
-  );
+      historicalReservations: historyMap[seatKey] ?? 0,
+      todayReservations: todayMap[seatKey] ?? 0,
+      currentOrNextBooking: booking
+        ? { startTime: booking.startTime, endTime: booking.endTime, status: booking.status }
+        : null,
+    });
+  });
 
   const stats = {
     total: await Seat.countDocuments({}),
-    occupied: await Seat.countDocuments({ status: "occupied" }),
+    inService: await Seat.countDocuments({ isActive: true }),
   };
 
   return {
     data,
     pagination: {
-      page: Number(page),
-      limit: Number(limit),
+      page: safePage,
+      limit: safeLimit,
       total,
-      totalPages: Math.ceil(total / Number(limit)) || 1,
+      totalPages: Math.ceil(total / safeLimit) || 1,
     },
     stats,
   };
@@ -1113,6 +1585,10 @@ export const updateSeat = async (id, data) => {
 };
 
 export const deleteSeat = async (id) => {
+  assertValidObjectId(id, "seat id");
+  if (await Reservation.exists({ seat: id })) {
+    throw Object.assign(new Error("This seat has reservation history and cannot be deleted."), { statusCode: 409 });
+  }
   const seat = await Seat.findByIdAndDelete(id);
   if (!seat) throw Object.assign(new Error("Seat not found"), { statusCode: 404 });
   return seat;
@@ -1147,11 +1623,10 @@ export const bulkGenerateSeats = async ({ zone, floor, count, prefix = "" }) => 
 };
 
 export const getSeatTimeline = async (id, date) => {
-  const day = date ? new Date(date) : new Date();
-  const start = new Date(day.setHours(0, 0, 0, 0));
-  const end = new Date(day.setHours(23, 59, 59, 999));
-  return Reservation.find({ seat: id, startTime: { $gte: start, $lte: end } })
-    .populate("user", "name")
+  const { start, end } = date ? officialDateRange(date) : officialTodayRange();
+  return Reservation.find({ seat: id, startTime: { $gte: start, $lt: end } })
+    .select("_id seat user startTime endTime status createdAt checkedInAt checkedOutAt cancelledAt cancellationReason")
+    .populate("user", "fullName name email universityId avatar photo department")
     .sort({ startTime: 1 })
     .lean();
 };

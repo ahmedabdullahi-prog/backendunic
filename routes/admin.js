@@ -83,6 +83,7 @@ import roleRoutes from "./Role.js";
 import analyticsRoutes from "./Analyticsroutes.js";
 import adminBorrowRouter from "./Borrow.js";
 import { uploadBookFiles } from "../middleware/uploadBookCover.js";
+import { getAdminSearchDetail, searchAdminData } from "../controller/adminSearchController.js";
 
 const adminRoutes = express.Router();
 
@@ -95,6 +96,8 @@ const canAccessDashboard = authorize("admin", "librarian");
 
 // ── Dashboard / Analytics ───────────────────────────────────────────────────
 adminRoutes.get("/dashboard", canAccessDashboard, getDashboard);
+adminRoutes.get("/search", isAdmin, searchAdminData);
+adminRoutes.get("/search/:type/:id", isAdmin, getAdminSearchDetail);
 adminRoutes.get("/analytics", isAdminOrLibrarian, getAnalytics);
 adminRoutes.use("/analytics", isAdminOrLibrarian, analyticsRoutes);
 

@@ -52,6 +52,37 @@ describe("admin dashboard route and cache behavior", () => {
     expect(check(undefined).response.status).toHaveBeenCalledWith(401);
   });
 
+  it("keeps user details and audit history restricted to authenticated administrators", () => {
+    const checkAdminOnlyRoute = (path) => {
+      const route = adminRoutes.stack.find(
+        (layer) => layer.route?.path === path && layer.route.methods.get,
+      )?.route;
+      expect(route).toBeDefined();
+      expect(route.stack).toHaveLength(2);
+      const authorizeAdmin = route.stack[0].handle;
+      const invoke = (role) => {
+        let nextError;
+        const response = {
+          status: vi.fn().mockReturnThis(),
+          json: vi.fn(),
+        };
+        authorizeAdmin({ user: role ? { role } : undefined }, response, (error) => {
+          nextError = error;
+        });
+        return { nextError, response };
+      };
+
+      expect(invoke("admin").nextError).toBeUndefined();
+      expect(invoke("student").response.status).toHaveBeenCalledWith(403);
+      expect(invoke(undefined).response.status).toHaveBeenCalledWith(401);
+    };
+
+    const protectLayer = adminRoutes.stack.find((layer) => layer.handle === protect);
+    expect(protectLayer).toBeDefined();
+    checkAdminOnlyRoute("/users/:id");
+    checkAdminOnlyRoute("/users/:id/audit-logs");
+  });
+
   it("returns dashboard data and supports a normal conditional ETag response", async () => {
     const dashboard = { stats: { totalStudents: 12 }, lineData: [] };
     getDashboardService.mockResolvedValue(dashboard);

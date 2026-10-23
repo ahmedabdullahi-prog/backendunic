@@ -3,6 +3,7 @@ import {
   createSlotTime,
   getOfficialNow,
   isBookingWindowOpen,
+  officialDateRange,
   officialMinutesOfDay,
   officialTimeOnDay,
   officialTodayRange,
@@ -28,6 +29,22 @@ describe("official Somalia time", () => {
     expect(createSlotTime(19).toISOString()).toBe("2026-10-10T13:30:00.000Z");
     expect(getOfficialNow().getTime()).toBe(Date.now());
     expect(OFFICIAL_TIME_ZONE).toBe("Africa/Mogadishu");
+  });
+
+  it("creates slots for a selected official calendar date", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-10T00:00:00.000Z"));
+
+    expect(createSlotTime(0, "2026-10-11").toISOString()).toBe("2026-10-11T04:00:00.000Z");
+    expect(createSlotTime(19, "2026-10-11").toISOString()).toBe("2026-10-11T13:30:00.000Z");
+  });
+
+  it("uses half-open official-day ranges and rejects invalid dates", () => {
+    const range = officialDateRange("2026-10-11");
+    expect(range.start.toISOString()).toBe("2026-10-10T21:00:00.000Z");
+    expect(range.end.toISOString()).toBe("2026-10-11T21:00:00.000Z");
+    expect(() => officialDateRange("2026-02-30")).toThrow("Invalid reservation date.");
+    expect(() => createSlotTime(0, "not-a-date")).toThrow("Invalid reservation date.");
   });
 
   it("calculates the official day and time boundaries in Somalia", () => {

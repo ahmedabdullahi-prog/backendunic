@@ -3,8 +3,11 @@ import Borrow from "../model/Borrow.js";
 import Book from "../model/Book.js";
 import BookView from "../model/BookView.js";
 import Reservation from "../model/Reservation.js";
+import ActivityLog from "../model/ActivityLog.js";
+import ReadingProgress from "../model/ReadingProgress.js";
+import { DateTime } from "luxon";
 import { countForUser } from "../services/notificationService.js";
-import { getUserStreakAndGoal, logActivity } from "../services/activityLogService.js";
+import { getUserStreakAndGoal, logActivity, OFFICIAL_TZ } from "../services/activityLogService.js";
 
 const DUE_SOON_DAYS = 3;
 
@@ -12,21 +15,22 @@ const DUE_SOON_DAYS = 3;
 export const getDashboardStats = async (req, res) => {
   try {
     const userId = req.user._id;
-    const now = new Date();
-    const dueSoonCutoff = new Date(now.getTime() + DUE_SOON_DAYS * 24 * 60 * 60 * 1000);
+    const now = DateTime.now().setZone(OFFICIAL_TZ);
+    const dueSoonCutoff = now.plus({ days: DUE_SOON_DAYS }).toJSDate();
+    const nowDate = now.toJSDate();
 
     const [borrowedCount, dueSoonCount, unreadCount, reservationsCount, streakData] = await Promise.all([
-      Borrow.countDocuments({ borrower: userId, status: "active", dueDate: { $gte: now } }),
+      Borrow.countDocuments({ borrower: userId, status: { $in: ["active", "overdue"] } }),
       Borrow.countDocuments({
         borrower: userId,
         status: "active",
-        dueDate: { $gte: now, $lte: dueSoonCutoff },
+        dueDate: { $gte: nowDate, $lte: dueSoonCutoff },
       }),
       countForUser(userId),
       Reservation.countDocuments({
         user: userId,
         status: { $in: ["pending", "active"] },
-        endTime: { $gte: now },
+        endTime: { $gte: nowDate },
       }),
       getUserStreakAndGoal(userId),
     ]);
@@ -57,6 +61,8 @@ export const getRecommendedBooks = async (req, res) => {
 
     const books = await Book.find({
       status: "active",
+      format: { $in: ["ebook", "both"] },
+      "ebookFile.publicId": { $exists: true, $ne: "" },
       _id: { $nin: excludeIds },
     })
       .sort({ borrowCount: -1, createdAt: -1 })
@@ -82,21 +88,59 @@ export const getRecentActivity = async (req, res) => {
   try {
     const userId = req.user._id;
 
-    const recentBorrows = await Borrow.find({ borrower: userId })
-      .sort({ updatedAt: -1 })
-      .limit(10)
-      .populate("book", "title")
+    const events = await ActivityLog.find({ user: userId })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .select("type refId createdAt")
       .lean();
 
-    const activity = recentBorrows.map((b) => {
-      const bookTitle = b.book?.title || "a book";
-      if (b.status === "returned" && b.returnedAt) {
-        return { label: `Returned "${bookTitle}"`, time: formatRelativeTime(b.returnedAt) };
+    const bookViewIds = events.filter((event) => event.type === "book_view").map((event) => event.refId);
+    const borrowIds = events.filter((event) => ["borrow", "return"].includes(event.type)).map((event) => event.refId);
+    const [books, borrows] = await Promise.all([
+      Book.find({ _id: { $in: bookViewIds }, status: "active" }).select("_id title").lean(),
+      Borrow.find({ _id: { $in: borrowIds }, borrower: userId })
+        .populate("book", "title")
+        .select("_id book")
+        .lean(),
+    ]);
+    const bookById = new Map(books.map((book) => [String(book._id), book]));
+    const borrowById = new Map(borrows.map((borrow) => [String(borrow._id), borrow]));
+
+    const activity = events.flatMap((event) => {
+      const timestamp = event.createdAt;
+      if (event.type === "book_view") {
+        const book = bookById.get(String(event.refId));
+        return [{
+          type: event.type,
+          title: book?.title,
+          label: book ? `Opened "${book.title}"` : "Opened a book",
+          time: formatRelativeTime(timestamp),
+          ...(book ? { href: `/e-library/reader/${book._id}` } : {}),
+          occurredAt: timestamp,
+        }];
       }
-      if (b.status === "overdue") {
-        return { label: `"${bookTitle}" is overdue`, time: formatRelativeTime(b.dueDate) };
+      if (event.type === "borrow" || event.type === "return") {
+        const borrow = borrowById.get(String(event.refId));
+        const verb = event.type === "return" ? "Returned" : "Borrowed";
+        return [{
+          type: event.type,
+          title: borrow?.book?.title,
+          label: borrow?.book ? `${verb} "${borrow.book.title}"` : `${verb} a book`,
+          time: formatRelativeTime(timestamp),
+          href: "/e-library/my-borrows",
+          occurredAt: timestamp,
+        }];
       }
-      return { label: `Borrowed "${bookTitle}"`, time: formatRelativeTime(b.borrowedAt) };
+      if (event.type === "reservation_checkin") {
+        return [{
+          type: event.type,
+          label: "Checked in to a library reservation",
+          time: formatRelativeTime(timestamp),
+          href: "/my-reservations",
+          occurredAt: timestamp,
+        }];
+      }
+      return [];
     });
 
     res.json(activity);
@@ -112,17 +156,24 @@ export const getRecentlyViewedBooks = async (req, res) => {
 
     const views = await BookView.find({ user: userId })
       .sort({ viewedAt: -1 })
-      .limit(10)
+      .limit(25)
       .populate("book", "title author coverImage status")
       .lean();
 
-    const books = views
-      .filter((v) => v.book && v.book.status === "active")
-      .map((v) => ({
+    const visibleViews = views.filter((v) => v.book && v.book.status === "active");
+    const progress = await ReadingProgress.find({
+      userId,
+      bookId: { $in: visibleViews.map((view) => view.book._id) },
+    }).select("bookId percent").lean();
+    const progressByBook = new Map(progress.map((item) => [String(item.bookId), item.percent]));
+
+    const books = visibleViews.map((v) => ({
         _id: v.book._id,
         title: v.book.title,
         author: v.book.author,
         cover: v.book.coverImage?.url || null,
+        progress: progressByBook.get(String(v.book._id)) ?? 0,
+        viewedAt: v.viewedAt,
       }));
 
     res.json(books);
@@ -141,6 +192,9 @@ export const logBookView = async (req, res) => {
       return res.status(400).json({ message: "Valid bookId is required" });
     }
 
+    const book = await Book.findOne({ _id: bookId, status: "active" }).select("_id").lean();
+    if (!book) return res.status(404).json({ message: "Book not found" });
+
     await BookView.findOneAndUpdate(
       { user: userId, book: bookId },
       { $set: { viewedAt: new Date() } },
@@ -156,7 +210,7 @@ export const logBookView = async (req, res) => {
 };
 
 // ── Helper ───────────────────────────────────────────────────────────────────
-function formatRelativeTime(date) {
+export function formatRelativeTime(date) {
   const diffMs = Date.now() - new Date(date).getTime();
   const diffMins = Math.round(diffMs / 60000);
 

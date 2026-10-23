@@ -7,7 +7,7 @@ import Seat from "../model/Seat.js";
 import Registry from "../model/Registry.js";
 import ReservationLog from "../model/ReservationLog.js";
 import { socketEmitter } from "../socket/socketEmitter.js";
-import { sendReservationCreatedEmail } from "./emailService.js";
+import { enqueueReservationEmail } from "./reservationEmailQueue.js";
 import {
   notifyReservationCreated,
   notifyReservationCancelled,
@@ -19,11 +19,18 @@ import {
   getOfficialNow,
   officialMinutesOfDay,
   officialTodayRange,
+  officialDateRange,
   officialTimeOnDay,
   createSlotTime,
   isBookingWindowOpen,
   OFFICIAL_TIME_ZONE,
 } from "../utils/officialtime.js";
+import { NO_SHOW_MINUTES } from "../utils/reservationPolicy.js";
+import {
+  intervalsOverlap,
+  isBlockingReservation,
+  parseReservationInterval,
+} from "../utils/reservationInterval.js";
 
 // ─────────────────────────────
 // CONFIG
@@ -114,9 +121,13 @@ const validateDurationSlots = (durationSlots, slotIndex) => {
  * Pass excludeId to ignore the reservation being rescheduled/extended.
  */
 const checkConflict = (seatId, start, end, excludeId = null, session = null) => {
+  const pendingCutoff = new Date(getOfficialNow().getTime() - NO_SHOW_MINUTES * 60_000);
   const query = Reservation.findOne({
     seat: seatId,
-    status: { $in: ["pending", "active"] },
+    $or: [
+      { status: "active" },
+      { status: "pending", startTime: { $gt: pendingCutoff } },
+    ],
     startTime: { $lt: end },
     endTime: { $gt: start },
     ...(excludeId && { _id: { $ne: excludeId } }),
@@ -296,21 +307,24 @@ export const updateReservationStatus = async () => {
 export const createReservationService = async (user, body) => {
   assertUserEligible(user);
 
-  const { seatId, slotIndex, durationSlots = 1 } = body;
+  const { seatId, slotIndex, durationSlots = 1, date, startTime, endTime } = body;
 
   if (!mongoose.Types.ObjectId.isValid(seatId)) {
     throw new Error("Invalid seat.");
   }
 
-  const slotErr = validateSlotIndex(slotIndex);
-  if (slotErr) throw new Error(slotErr);
-
-  const durErr = validateDurationSlots(durationSlots, slotIndex);
-  if (durErr) throw new Error(durErr);
-
-  // Compute start FIRST, using the single shared slot-time builder.
-  const start = createSlotTime(slotIndex);
-  const end = new Date(start.getTime() + durationSlots * SLOT_MINUTES * 60000);
+  let start;
+  let end;
+  if (startTime !== undefined || endTime !== undefined) {
+    ({ start, end } = parseReservationInterval(date, startTime, endTime));
+  } else {
+    const slotErr = validateSlotIndex(slotIndex);
+    if (slotErr) throw new Error(slotErr);
+    const durErr = validateDurationSlots(durationSlots, slotIndex);
+    if (durErr) throw new Error(durErr);
+    start = createSlotTime(slotIndex, date);
+    end = new Date(start.getTime() + durationSlots * SLOT_MINUTES * 60000);
+  }
 
   const now = getOfficialNow();
 
@@ -366,6 +380,21 @@ export const createReservationService = async (user, body) => {
         { session }
       );
 
+      if (user.email) {
+        await enqueueReservationEmail({
+          reservation: doc,
+          kind: "confirmed",
+          recipient: user.email,
+          payload: {
+            name: user.name ?? user.fullName ?? "Student",
+            seatNumber: seat.seatNumber,
+            date: formatReservationDate(start),
+            start: formatReservationTime(start),
+            end: formatReservationTime(end),
+          },
+          session,
+        });
+      }
       reservation = doc;
     });
   } finally {
@@ -378,20 +407,6 @@ export const createReservationService = async (user, body) => {
   notifyReservationCreated(reservation, user).catch((err) => {
     console.error("Reservation notification failed:", err.message);
   });
-
-  const email = user.email;
-  if (email) {
-    sendReservationCreatedEmail(
-      email,
-      user.name ?? user.fullName ?? "Student",
-      reservation.seat?.seatNumber ?? "",
-      formatReservationDate(reservation.startTime),
-      formatReservationTime(reservation.startTime),
-      formatReservationTime(reservation.endTime)
-    ).catch((err) => {
-      console.error("Reservation confirmation email failed:", err.message);
-    });
-  }
 
   return { reservation, qrCode };
 };
@@ -436,16 +451,19 @@ export const rescheduleReservationService = async (user, id, body) => {
 
   if (!mongoose.Types.ObjectId.isValid(id)) throw new Error("Invalid reservation.");
 
-  const { slotIndex, durationSlots = 1 } = body;
-
-  const slotErr = validateSlotIndex(slotIndex);
-  if (slotErr) throw new Error(slotErr);
-
-  const durErr = validateDurationSlots(durationSlots, slotIndex);
-  if (durErr) throw new Error(durErr);
-
-  const start = createSlotTime(slotIndex);
-  const end = new Date(start.getTime() + durationSlots * SLOT_MINUTES * 60000);
+  const { slotIndex, durationSlots = 1, date, startTime, endTime } = body;
+  let start;
+  let end;
+  if (startTime !== undefined || endTime !== undefined) {
+    ({ start, end } = parseReservationInterval(date, startTime, endTime));
+  } else {
+    const slotErr = validateSlotIndex(slotIndex);
+    if (slotErr) throw new Error(slotErr);
+    const durErr = validateDurationSlots(durationSlots, slotIndex);
+    if (durErr) throw new Error(durErr);
+    start = createSlotTime(slotIndex, date);
+    end = new Date(start.getTime() + durationSlots * SLOT_MINUTES * 60000);
+  }
 
   if (start <= getOfficialNow())
     throw new Error("Cannot reschedule to a past time slot");
@@ -469,6 +487,10 @@ export const rescheduleReservationService = async (user, id, body) => {
   reservation.startTime = start;
   reservation.endTime = end;
   reservation.qrCode = newQrCode;
+  reservation.startReminderSent = false;
+  reservation.startWarningSent = false;
+  reservation.endReminderSent = false;
+  reservation.dayBeforeReminderSent = false;
   await reservation.save();
 
   socketEmitter.emitReservationUpdated(reservation);
@@ -527,6 +549,7 @@ export const extendReservationService = async (user, id, extensionMinutes) => {
   reservation.endTime = newEnd;
   reservation.extensionCount = (reservation.extensionCount || 0) + 1;
   reservation.lastExtendedAt = getServerNow();
+  reservation.endReminderSent = false;
   await reservation.save();
 
   socketEmitter.emitReservationUpdated(reservation);
@@ -565,22 +588,38 @@ export const checkinWithQrService = async (user, qrCode) => {
   if (reservation.status !== "pending")
     throw new Error("Already checked in or reservation is not pending");
 
-  reservation.status = "active";
-  reservation.checkedInAt = getServerNow();
-  await logActivity(user._id, "reservation_checkin", reservation._id);
-  await reservation.save();
+  const now = getServerNow();
+  const checkinDeadline = new Date(reservation.startTime.getTime() + NO_SHOW_MINUTES * 60_000);
+  if (now < reservation.startTime) throw new Error("Check-in opens at the reservation start time.");
+  if (now >= checkinDeadline) throw new Error("The check-in window has closed.");
 
-  await Seat.findByIdAndUpdate(reservation.seat._id, {
+  const checkedIn = await Reservation.findOneAndUpdate(
+    {
+      _id: reservation._id,
+      user: user._id,
+      status: "pending",
+      checkedInAt: { $exists: false },
+      startTime: { $lte: now, $gt: new Date(now.getTime() - NO_SHOW_MINUTES * 60_000) },
+      endTime: { $gt: now },
+    },
+    { $set: { status: "active", checkedInAt: now } },
+    { returnDocument: "after" }
+  ).populate("seat");
+  if (!checkedIn) throw new Error("The check-in window has closed.");
+
+  await logActivity(user._id, "reservation_checkin", checkedIn._id);
+
+  await Seat.findByIdAndUpdate(checkedIn.seat._id, {
     status: "occupied",
-    currentReservation: reservation._id,
+    currentReservation: checkedIn._id,
     isReserved: true,
   });
 
-  socketEmitter.emitReservationUpdated(reservation);
-  notifyCheckinSuccess(user._id, { seatNumber: reservation.seat?.seatNumber });
-  await logAction({ user, reservation, seat: reservation.seat._id, action: "checkin" });
+  socketEmitter.emitReservationUpdated(checkedIn);
+  notifyCheckinSuccess(user._id, { seatNumber: checkedIn.seat?.seatNumber });
+  await logAction({ user, reservation: checkedIn, seat: checkedIn.seat._id, action: "checkin" });
 
-  return reservation;
+  return checkedIn;
 };
 
 // ─────────────────────────────
@@ -605,16 +644,85 @@ export const getMyQrService = async (user) => {
 // ─────────────────────────────
 // SEAT SLOTS  ("today" in official time)
 // ─────────────────────────────
-export const getSeatBookedSlotsService = async (seatId) => {
+export const getSeatBookedSlotsService = async (seatId, date) => {
   if (!mongoose.Types.ObjectId.isValid(seatId)) throw new Error("Invalid seat.");
 
-  const { start: todayStart, end: todayEnd } = officialTodayRange();
+  const { start, end } = date ? officialDateRange(date) : officialTodayRange();
 
-  return Reservation.find({
+  const reservations = await Reservation.find({
     seat: seatId,
     status: { $in: ["pending", "active"] },
-    startTime: { $gte: todayStart, $lte: todayEnd },
+    startTime: { $lt: end },
+    endTime: { $gt: start },
   }).select("startTime endTime status");
+  const now = getOfficialNow();
+  return reservations.filter((reservation) => isBlockingReservation(reservation, now, NO_SHOW_MINUTES));
+};
+
+export const getSeatAvailabilityService = async (date, startTime, endTime) => {
+  const { start: dayStart, end: dayEnd } = date ? officialDateRange(date) : officialTodayRange();
+  const selectedInterval = parseReservationInterval(
+    date || toOfficialDateTime(dayStart).toISODate(),
+    startTime || "07:00",
+    endTime || "07:30"
+  );
+  const seats = await Seat.find({ isActive: true }).sort({ seatNumber: 1 }).lean();
+  const reservations = await Reservation.find({
+    seat: { $in: seats.map((seat) => seat._id) },
+    status: { $in: ["pending", "active"] },
+    startTime: { $lt: dayEnd },
+    endTime: { $gt: dayStart },
+  }).select("seat startTime endTime status").lean();
+  const now = getOfficialNow();
+  const grouped = new Map();
+  for (const reservation of reservations) {
+    if (!isBlockingReservation(reservation, now, NO_SHOW_MINUTES)) continue;
+    const seatId = String(reservation.seat);
+    const records = grouped.get(seatId) || [];
+    records.push(reservation);
+    grouped.set(seatId, records);
+  }
+  const seatResults = seats.map((seat) => {
+    const seatReservations = grouped.get(String(seat._id)) || [];
+    const conflicts = seatReservations.filter((reservation) =>
+      intervalsOverlap(reservation.startTime, reservation.endTime, selectedInterval.start, selectedInterval.end)
+    );
+    return {
+    ...seat,
+      reservations: seatReservations,
+      isAvailable: conflicts.length === 0,
+      conflictingReservations: conflicts.length,
+    };
+  });
+  const historicalReservations = await Reservation.countDocuments({
+    seat: { $in: seats.map((seat) => seat._id) },
+    status: { $in: ["completed", "cancelled", "no_show"] },
+    startTime: { $lt: dayEnd },
+    endTime: { $gt: dayStart },
+  });
+  const reservedSeats = seatResults.filter((seat) => !seat.isAvailable).length;
+  return {
+    date: selectedInterval.date,
+    startTime,
+    endTime,
+    seats: seatResults,
+    counts: {
+      total: seats.length,
+      available: seats.length - reservedSeats,
+      reserved: reservedSeats,
+      activeReservations: reservations.filter((reservation) =>
+        reservation.status === "active" &&
+        isBlockingReservation(reservation, now, NO_SHOW_MINUTES) &&
+        intervalsOverlap(reservation.startTime, reservation.endTime, selectedInterval.start, selectedInterval.end)
+      ).length,
+      pendingReservations: reservations.filter((reservation) =>
+        reservation.status === "pending" &&
+        isBlockingReservation(reservation, now, NO_SHOW_MINUTES) &&
+        intervalsOverlap(reservation.startTime, reservation.endTime, selectedInterval.start, selectedInterval.end)
+      ).length,
+      historicalReservations,
+    },
+  };
 };
 
 // ─────────────────────────────
@@ -624,7 +732,8 @@ export const getTodayReservationsService = async ({ includeUserDetails = false }
   const { start, end } = officialTodayRange();
 
   const query = Reservation.find({
-    startTime: { $gte: start, $lte: end },
+    startTime: { $lt: end },
+    endTime: { $gt: start },
     status: { $in: ["pending", "active"] },
   })
     .populate("seat");

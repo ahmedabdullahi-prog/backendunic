@@ -2,6 +2,7 @@ import { authService } from "../services/auth.service.js";
 import { passwordService } from "../services/password.service.js";
 import { registryService } from "../services/registry.service.js";
 import { catchAsync } from "../utils/catchAsync.js";
+import { resolveUniversityVerification } from "../utils/universityVerification.js";
 import { formatResponse } from "../utils/response.js";
 import { setAuthCookies, clearAuthCookies } from "../utils/cookies.js";
 import AppError from "../utils/AppError.js";
@@ -164,6 +165,30 @@ export const confirmUniversityId = catchAsync(async (req, res) => {
 // ─── Update Profile ───────────────────────────────────────────────────────────
 export const updateProfile = catchAsync(async (req, res) => {
   const { name, email, displayName, phone, department, bio, skills, preferredLanguage } = req.body;
+  const rejectProfileUpdate = async (status, message) => {
+    if (req.file?.filename) {
+      await deleteCloudinaryResource(req.file.filename, "image", "upload");
+    }
+    return res.status(status).json(formatResponse(false, message));
+  };
+
+  for (const [field, value] of Object.entries({ name, email, displayName, phone, department, bio })) {
+    if (value !== undefined && typeof value !== "string") {
+      return rejectProfileUpdate(400, `${field} must be text.`);
+    }
+  }
+  if (typeof name === "string" && (!name.trim() || name.trim().length > 100)) {
+    return rejectProfileUpdate(400, "Name must be between 1 and 100 characters.");
+  }
+  if (typeof department === "string" && department.length > 100) {
+    return rejectProfileUpdate(400, "Department must be 100 characters or fewer.");
+  }
+  if (typeof phone === "string" && phone.length > 30) {
+    return rejectProfileUpdate(400, "Phone must be 30 characters or fewer.");
+  }
+  if (typeof bio === "string" && bio.length > 280) {
+    return rejectProfileUpdate(400, "About text must be 280 characters or fewer.");
+  }
 
   if (email) {
     const conflict = await User.findOne({
@@ -171,12 +196,15 @@ export const updateProfile = catchAsync(async (req, res) => {
       _id: { $ne: req.user.id },
     });
     if (conflict) {
-      return res.status(400).json(formatResponse(false, "Email is already in use."));
+      return rejectProfileUpdate(400, "Email is already in use.");
     }
   }
 
   const update = {};
-  if (name !== undefined) update.name = name.trim();
+  if (name !== undefined) {
+    update.name = name.trim();
+    update.fullName = name.trim();
+  }
   if (email !== undefined) update.email = email.trim().toLowerCase();
   if (displayName !== undefined) update.displayName = displayName.trim();
   if (phone !== undefined) update.phone = phone.trim();
@@ -193,17 +221,16 @@ export const updateProfile = catchAsync(async (req, res) => {
     }
   }
 
+  let previousPhotoPublicId = null;
+  let previousPhotoPath = null;
   if (req.file) {
     const current = await User.findById(req.user.id).select("photo avatar photoPublicId");
-
-    if (current?.photoPublicId) {
-      await deleteCloudinaryResource(current.photoPublicId, "image", "upload");
-    } else {
-      const oldPhoto = current?.photo || current?.avatar;
-      if (oldPhoto && oldPhoto.startsWith("uploads/")) {
-        fs.unlink(oldPhoto, () => { });
-      }
+    if (!current) {
+      await deleteCloudinaryResource(req.file.filename, "image", "upload");
+      return res.status(404).json(formatResponse(false, "User not found."));
     }
+    previousPhotoPublicId = current.photoPublicId;
+    previousPhotoPath = current.photo || current.avatar;
 
     const photoPath = req.file.path.replace(/\\/g, "/");
     update.photo = photoPath;
@@ -211,10 +238,29 @@ export const updateProfile = catchAsync(async (req, res) => {
     update.photoPublicId = req.file.filename;
   }
 
-  const user = await User.findByIdAndUpdate(req.user.id, update, {
-    returnDocument: "after",
-    runValidators: true,
-  }).select("-password");
+  let user;
+  try {
+    user = await User.findByIdAndUpdate(req.user.id, update, {
+      returnDocument: "after",
+      runValidators: true,
+    }).select("name fullName email role photo avatar photoPublicId displayName phone department bio skills preferredLanguage status isUniversityVerified universityVerified universityId createdAt").lean();
+  } catch (error) {
+    if (req.file?.filename) {
+      await deleteCloudinaryResource(req.file.filename, "image", "upload");
+    }
+    throw error;
+  }
+
+  if (!user) return res.status(404).json(formatResponse(false, "User not found."));
+  user.isUniversityVerified = resolveUniversityVerification(user);
+
+  if (req.file) {
+    if (previousPhotoPublicId && previousPhotoPublicId !== req.file.filename) {
+      await deleteCloudinaryResource(previousPhotoPublicId, "image", "upload");
+    } else if (previousPhotoPath?.startsWith("uploads/")) {
+      fs.unlink(previousPhotoPath, () => {});
+    }
+  }
 
   return res.status(200).json(
     formatResponse(true, "Profile updated successfully.", { user })

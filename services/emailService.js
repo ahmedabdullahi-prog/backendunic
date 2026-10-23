@@ -5,8 +5,10 @@ import {
   passwordResetCodeEmail,
   reservationCreatedEmail,
   reservationReminderEmail,
+  reservationArrivalEmail,
   reservationStartWarningEmail,
   reservationAutoCancelledEmail,
+  reservationCompletedEmail,
   bookBorrowedEmail,
   bookReturnReminderEmail,
   bookDueReachedEmail,
@@ -156,12 +158,20 @@ export const sendReservation10minEmail = (email, name, seat, endTime, minutesLef
     text: `Seat ${seat} will be released in ${minutesLeft} minutes.`,
   });
 
-export const sendReservationStartWarningEmail = (email, name, seat, startTime) =>
+export const sendReservationArrivalEmail = (email, name, seat, startTime, minutesLeft = 5) =>
+  sendEmail({
+    to: email,
+    subject: `Reservation Starts in ${minutesLeft} Minutes`,
+    html: reservationArrivalEmail(name, seat, startTime, minutesLeft),
+    text: `Your reservation at seat ${seat} starts in ${minutesLeft} minutes.`,
+  });
+
+export const sendReservationStartWarningEmail = (email, name, seat, startTime, minutesRemaining = 5) =>
   sendEmail({
     to: email,
     subject: "Check In Now — Reservation Started",
-    html: reservationStartWarningEmail(name, seat, startTime),
-    text: `Seat ${seat} reservation started. Check in within 5 minutes to avoid cancellation.`,
+    html: reservationStartWarningEmail(name, seat, startTime, minutesRemaining),
+    text: `Seat ${seat} reservation started. Check in within ${minutesRemaining} minutes to avoid cancellation.`,
   });
 
 export const sendReservationAutoCancelledEmail = (email, name, seat, sessionTime) =>
@@ -170,6 +180,14 @@ export const sendReservationAutoCancelledEmail = (email, name, seat, sessionTime
     subject: "Reservation Cancelled — No Show",
     html: reservationAutoCancelledEmail(name, seat, sessionTime),
     text: `Seat ${seat} reservation (${sessionTime}) was cancelled due to no-show.`,
+  });
+
+export const sendReservationCompletedEmail = (email, name, seat, endTime) =>
+  sendEmail({
+    to: email,
+    subject: "Library Reservation Session Ended",
+    html: reservationCompletedEmail(name, seat, endTime),
+    text: `Your library session at seat ${seat} ended at ${new Date(endTime).toLocaleTimeString()}.`,
   });
 
 export const sendBookBorrowedEmail = (email, name, title, due) =>

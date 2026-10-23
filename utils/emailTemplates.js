@@ -18,6 +18,24 @@ const GREY_MUTED = '#6b7280'; // Muted grey (secondary text, footer notes)
 const GREY_BORDER = '#e5e7eb'; // Light neutral border
 const GREY_BG = '#f8f9fb'; // Very light neutral background (code box, page bg)
 const WHITE = '#ffffff'; // White (card background)
+const OFFICIAL_TIME_ZONE = 'Africa/Mogadishu';
+
+const formatOfficialTime = (date) => new Date(date).toLocaleTimeString('en-US', {
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+  timeZone: OFFICIAL_TIME_ZONE,
+});
+
+const formatOfficialDateTime = (date) => new Date(date).toLocaleString('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+  timeZone: OFFICIAL_TIME_ZONE,
+});
 
 // ── Email shell ──────────────────────────────────────────────────────────────
 const emailWrapper = (title, content, footerNote = '') => `
@@ -333,7 +351,7 @@ export const reservationCreatedEmail = (userName, seatNumber, reservationDate, s
 };
 
 export const reservationReminderEmail = (userName, seatNumber, endTime, minutesLeft) => {
-  const end = new Date(endTime).toLocaleString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+  const end = formatOfficialTime(endTime);
   const content = `
     <p class="greeting">Hi, <strong>${userName}</strong>,</p>
     <div class="content-section">
@@ -347,15 +365,30 @@ export const reservationReminderEmail = (userName, seatNumber, endTime, minutesL
   return emailWrapper(`${minutesLeft} Minutes Left`, content);
 };
 
-export const reservationStartWarningEmail = (userName, seatNumber, startTime) => {
-  const start = new Date(startTime).toLocaleString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+export const reservationArrivalEmail = (userName, seatNumber, startTime, minutesLeft) => {
+  const start = formatOfficialDateTime(startTime);
+  const content = `
+    <p class="greeting">Hi, <strong>${userName}</strong>,</p>
+    <div class="content-section">
+      <p>Your library seat reservation is coming up.</p>
+      <div class="alert-box">
+        <p>Seat <strong>${seatNumber}</strong> starts in <strong>${minutesLeft} minutes</strong>, at <strong>${start}</strong>.</p>
+        <p>Please have your reservation QR code ready to check in.</p>
+      </div>
+    </div>
+  `;
+  return emailWrapper('Reservation Starting Soon', content);
+};
+
+export const reservationStartWarningEmail = (userName, seatNumber, startTime, minutesRemaining = 5) => {
+  const start = formatOfficialTime(startTime);
   const content = `
     <p class="greeting">Hi, <strong>${userName}</strong>,</p>
     <div class="content-section">
       <p>Your reservation has started, but we haven't recorded your check-in yet.</p>
       <div class="alert-box">
         <p>Seat <strong>${seatNumber}</strong> started at <strong>${start}</strong>.</p>
-        <p>You have <strong>5 minutes</strong> to check in, or your reservation will be cancelled.</p>
+        <p>You have <strong>${minutesRemaining} minutes</strong> to check in, or your reservation will be cancelled.</p>
       </div>
     </div>
   `;
@@ -363,17 +396,32 @@ export const reservationStartWarningEmail = (userName, seatNumber, startTime) =>
 };
 
 export const reservationAutoCancelledEmail = (userName, seatNumber, sessionTime) => {
+  const start = formatOfficialDateTime(sessionTime);
   const content = `
     <p class="greeting">Hi, <strong>${userName}</strong>,</p>
     <div class="content-section">
       <p>Your reservation was cancelled because no check-in was recorded.</p>
       <div class="alert-box">
-        <p>Seat <strong>${seatNumber}</strong> at <strong>${sessionTime}</strong> has been released.</p>
+        <p>Seat <strong>${seatNumber}</strong> at <strong>${start}</strong> has been released.</p>
       </div>
       <p style="margin:0">You can make a new reservation anytime from your dashboard.</p>
     </div>
   `;
   return emailWrapper('Reservation Cancelled — No Show', content);
+};
+
+export const reservationCompletedEmail = (userName, seatNumber, endTime) => {
+  const end = formatOfficialTime(endTime);
+  const content = `
+    <p class="greeting">Hi, <strong>${userName}</strong>,</p>
+    <div class="content-section">
+      <p>Your library reservation has ended.</p>
+      <div class="alert-box">
+        <p>Your session at seat <strong>${seatNumber}</strong> ended at <strong>${end}</strong>.</p>
+      </div>
+    </div>
+  `;
+  return emailWrapper("Reservation Session Ended", content);
 };
 
 export const bookBorrowedEmail = (userName, bookTitle, dueDate) => {

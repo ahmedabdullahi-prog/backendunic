@@ -1,14 +1,14 @@
 import cron from "node-cron";
+import mongoose from "mongoose";
+import { DateTime } from "luxon";
 import Reservation from "../model/Reservation.js";
 import Seat from "../model/Seat.js";
 import Borrow from "../model/Borrow.js";
 import {
-  sendReservation10minEmail,
-  sendReservationStartWarningEmail,
-  sendReservationAutoCancelledEmail,
   sendBookReturnReminderEmail,
   sendBookDueReachedEmail,
 } from "./emailService.js";
+import { enqueueReservationEmail, processReservationEmailJobs } from "./reservationEmailQueue.js";
 import {
   notifyReservationReminder,
   notifyReservationStartWarning,
@@ -17,7 +17,13 @@ import {
   notifyBookOverdue,
 } from "./notificationService.js";
 import { socketEmitter } from "../socket/socketEmitter.js";
-import { updateReservationStatus } from "./reservation.service.js";
+import { OFFICIAL_TIME_ZONE, officialDateRange } from "../utils/officialtime.js";
+import {
+  ARRIVAL_REMINDER_MINUTES,
+  END_REMINDER_MINUTES,
+  LATE_WARNING_MINUTES,
+  NO_SHOW_MINUTES,
+} from "../utils/reservationPolicy.js";
 
 let cronStarted = false;
 let reservationCronTask = null;
@@ -37,6 +43,31 @@ const resolveUserId = (reservation) => {
   if (!u) return null;
   if (typeof u === "object" && u._id) return u._id.toString();
   return u.toString();
+};
+
+const transitionReservationWithEmail = async ({ reservation, filter, update, kind, payload }) => {
+  const session = await mongoose.startSession();
+  let updated = null;
+  try {
+    await session.withTransaction(async () => {
+      updated = await Reservation.findOneAndUpdate(filter, update, {
+        returnDocument: "after",
+        session,
+      });
+      if (updated && reservation.user?.email) {
+        await enqueueReservationEmail({
+          reservation: updated,
+          kind,
+          recipient: reservation.user.email,
+          payload,
+          session,
+        });
+      }
+    });
+  } finally {
+    await session.endSession();
+  }
+  return updated;
 };
 
 const fmtDue = (d) =>
@@ -115,11 +146,8 @@ const processBorrowReminders = async (now) => {
 
 /** Seat reservation: day-before reminder */
 const processReservationDayBefore = async (now) => {
-  const tomorrowStart = new Date(now);
-  tomorrowStart.setDate(tomorrowStart.getDate() + 1);
-  tomorrowStart.setHours(0, 0, 0, 0);
-  const tomorrowEnd = new Date(tomorrowStart);
-  tomorrowEnd.setHours(23, 59, 59, 999);
+  const date = DateTime.fromJSDate(now).setZone(OFFICIAL_TIME_ZONE).plus({ days: 1 }).toISODate();
+  const { start: tomorrowStart, end: tomorrowEnd } = officialDateRange(date);
 
   const upcoming = await Reservation.find({
     status: "pending",
@@ -128,6 +156,12 @@ const processReservationDayBefore = async (now) => {
   }).populate("user seat");
 
   for (const r of upcoming) {
+    const claimed = await Reservation.findOneAndUpdate(
+      { _id: r._id, status: "pending", dayBeforeReminderSent: { $ne: true } },
+      { $set: { dayBeforeReminderSent: true } },
+      { returnDocument: "after" }
+    );
+    if (!claimed) continue;
     const userId = resolveUserId(r);
     if (!userId) continue;
 
@@ -136,17 +170,6 @@ const processReservationDayBefore = async (now) => {
       endTime: r.startTime,
       minutesLeft: 24 * 60,
     });
-
-    if (r.user?.email) {
-      sendReservation10minEmail(
-        r.user.email,
-        r.user.fullName || r.user.name,
-        r.seat?.seatNumber,
-        r.startTime
-      ).catch(console.error);
-    }
-
-    await Reservation.findByIdAndUpdate(r._id, { dayBeforeReminderSent: true });
   }
 };
 
@@ -160,78 +183,90 @@ export const startReservationCron = () => {
     const now = new Date();
 
     try {
-      await updateReservationStatus();
       await processBorrowReminders(now);
       await processReservationDayBefore(now);
+      await processReservationEmailJobs(now);
 
-      // 1. PRE-START REMINDER (10 min before start)
-      const preStartTarget = new Date(now.getTime() + 10 * 60 * 1000);
+      // Reminder delivery is persisted in a job before the reservation flag is claimed.
+      const preStartTarget = new Date(now.getTime() + ARRIVAL_REMINDER_MINUTES * 60_000);
 
       const preStartReservations = await Reservation.find({
-        startTime: {
-          $gte: new Date(preStartTarget.getTime() - 60_000),
-          $lte: new Date(preStartTarget.getTime() + 60_000),
-        },
+        startTime: { $gt: now, $lte: preStartTarget },
         status: "pending",
         startReminderSent: { $ne: true },
       }).populate("user seat");
 
       for (const r of preStartReservations) {
+        if (r.user?.email) {
+          await enqueueReservationEmail({
+            reservation: r,
+            kind: "arrival",
+            recipient: r.user.email,
+            payload: {
+              name: r.user.fullName || r.user.name,
+              seatNumber: r.seat?.seatNumber,
+              time: r.startTime,
+              minutesLeft: Math.max(1, Math.ceil((new Date(r.startTime).getTime() - now.getTime()) / 60_000)),
+            },
+          });
+        }
+        const claimed = await Reservation.findOneAndUpdate(
+          { _id: r._id, status: "pending", startReminderSent: { $ne: true } },
+          { $set: { startReminderSent: true } },
+          { returnDocument: "after" }
+        );
+        if (!claimed) continue;
         const userId = resolveUserId(r);
-        if (!userId) continue;
 
-        await notifyReservationReminder(userId, {
+        if (userId) await notifyReservationReminder(userId, {
           seatNumber: r.seat?.seatNumber,
           endTime: r.startTime,
-          minutesLeft: 10,
+          minutesLeft: ARRIVAL_REMINDER_MINUTES,
         });
 
-        if (r.user?.email) {
-          sendReservation10minEmail(
-            r.user.email,
-            r.user.fullName || r.user.name,
-            r.seat?.seatNumber,
-            r.startTime
-          ).catch(console.error);
-        }
-
-        await Reservation.findByIdAndUpdate(r._id, { startReminderSent: true });
       }
 
-      // 2. START WARNING (10 min after start, no check-in)
-      const warningCutoff = new Date(now.getTime() - 10 * 60 * 1000);
+      // 2. Late warning; the no-show deadline remains separately configurable.
+      const warningCutoff = new Date(now.getTime() - LATE_WARNING_MINUTES * 60_000);
+      const cancelCutoff = new Date(now.getTime() - NO_SHOW_MINUTES * 60_000);
 
       const warningReservations = await Reservation.find({
-        startTime: { $lte: warningCutoff },
+        startTime: { $lte: warningCutoff, $gt: cancelCutoff },
         status: "pending",
         checkedInAt: { $exists: false },
         startWarningSent: { $ne: true },
       }).populate("user seat");
 
       for (const r of warningReservations) {
+        if (r.user?.email) {
+          await enqueueReservationEmail({
+            reservation: r,
+            kind: "late_warning",
+            recipient: r.user.email,
+            payload: {
+              name: r.user.fullName || r.user.name,
+              seatNumber: r.seat?.seatNumber,
+              time: r.startTime,
+              minutesRemaining: Math.max(1, NO_SHOW_MINUTES - LATE_WARNING_MINUTES),
+            },
+          });
+        }
+        const claimed = await Reservation.findOneAndUpdate(
+          { _id: r._id, status: "pending", startWarningSent: { $ne: true } },
+          { $set: { startWarningSent: true } },
+          { returnDocument: "after" }
+        );
+        if (!claimed) continue;
         const userId = resolveUserId(r);
-        if (!userId) continue;
 
-        await notifyReservationStartWarning(userId, {
+        if (userId) await notifyReservationStartWarning(userId, {
           seatNumber: r.seat?.seatNumber,
           startTime: r.startTime,
         });
 
-        if (r.user?.email) {
-          sendReservationStartWarningEmail(
-            r.user.email,
-            r.user.fullName || r.user.name,
-            r.seat?.seatNumber,
-            r.startTime
-          ).catch(console.error);
-        }
-
-        await Reservation.findByIdAndUpdate(r._id, { startWarningSent: true });
       }
 
-      // 3. AUTO NO-SHOW (15 min after start)
-      const cancelCutoff = new Date(now.getTime() - 15 * 60 * 1000);
-
+      // 3. AUTO NO-SHOW; the conditional transition guarantees one worker wins.
       const expiredReservations = await Reservation.find({
         startTime: { $lte: cancelCutoff },
         status: "pending",
@@ -239,32 +274,34 @@ export const startReservationCron = () => {
       }).populate("user seat");
 
       for (const r of expiredReservations) {
-        const updated = await Reservation.findByIdAndUpdate(
-          r._id,
-          { status: "no_show", cancelledAt: now },
-          { returnDocument: "after" }
-        ).populate("seat");
+        const updated = await transitionReservationWithEmail({
+          reservation: r,
+          filter: {
+            _id: r._id,
+            status: "pending",
+            startTime: { $lte: cancelCutoff },
+            checkedInAt: { $exists: false },
+          },
+          update: { $set: { status: "no_show", cancelledAt: now } },
+          kind: "no_show",
+          payload: {
+            name: r.user?.fullName || r.user?.name,
+            seatNumber: r.seat?.seatNumber,
+            time: r.startTime,
+          },
+        });
+        if (!updated) continue;
+        await updated.populate("seat");
 
         await releaseSeat(r.seat?._id ?? r.seat);
 
-        await notifyNoShow({ ...r.toObject(), status: "no_show" });
+        await notifyNoShow({ ...updated.toObject(), user: r.user });
 
-        if (r.user?.email) {
-          sendReservationAutoCancelledEmail(
-            r.user.email,
-            r.user.fullName || r.user.name,
-            r.seat?.seatNumber,
-            r.startTime
-          ).catch(console.error);
-        }
-
-        if (updated) {
-          socketEmitter.emitReservationCancelled(updated);
-        }
+        socketEmitter.emitReservationCancelled(updated);
       }
 
-      // 4. SESSION END REMINDER (10 min before end)
-      const endTarget = new Date(now.getTime() + 10 * 60 * 1000);
+      // 4. SESSION END REMINDER
+      const endTarget = new Date(now.getTime() + END_REMINDER_MINUTES * 60_000);
 
       const endingReservations = await Reservation.find({
         endTime: {
@@ -276,46 +313,56 @@ export const startReservationCron = () => {
       }).populate("user seat");
 
       for (const r of endingReservations) {
+        if (r.user?.email) {
+          await enqueueReservationEmail({
+            reservation: r,
+            kind: "ending",
+            recipient: r.user.email,
+            payload: { name: r.user.fullName || r.user.name, seatNumber: r.seat?.seatNumber, time: r.endTime },
+          });
+        }
+        const claimed = await Reservation.findOneAndUpdate(
+          { _id: r._id, status: "active", endReminderSent: { $ne: true } },
+          { $set: { endReminderSent: true } },
+          { returnDocument: "after" }
+        );
+        if (!claimed) continue;
         const userId = resolveUserId(r);
-        if (!userId) continue;
 
-        await notifyReservationReminder(userId, {
+        if (userId) await notifyReservationReminder(userId, {
           seatNumber: r.seat?.seatNumber,
           endTime: r.endTime,
-          minutesLeft: 10,
+          minutesLeft: END_REMINDER_MINUTES,
         });
 
-        if (r.user?.email) {
-          sendReservation10minEmail(
-            r.user.email,
-            r.user.fullName || r.user.name,
-            r.seat?.seatNumber,
-            r.endTime
-          ).catch(console.error);
-        }
-
-        await Reservation.findByIdAndUpdate(r._id, { endReminderSent: true });
       }
 
       // 5. AUTO-COMPLETE active sessions past endTime
       const completed = await Reservation.find({
         status: "active",
         endTime: { $lte: now },
-      }).populate("seat");
+      }).populate("user seat");
 
       for (const r of completed) {
-        const updated = await Reservation.findByIdAndUpdate(
-          r._id,
-          { status: "completed", checkedOutAt: now },
-          { returnDocument: "after" }
-        );
+        const updated = await transitionReservationWithEmail({
+          reservation: r,
+          filter: { _id: r._id, status: "active", endTime: { $lte: now } },
+          update: { $set: { status: "completed", checkedOutAt: now } },
+          kind: "ended",
+          payload: {
+            name: r.user?.fullName || r.user?.name,
+            seatNumber: r.seat?.seatNumber,
+            time: r.endTime,
+          },
+        });
+        if (!updated) continue;
         await releaseSeat(r.seat?._id ?? r.seat);
-        if (updated) socketEmitter.emitReservationUpdated(updated);
+        socketEmitter.emitReservationUpdated(updated);
       }
     } catch (err) {
       console.error("Cron error:", err.message);
     }
-  });
+  }, { timezone: OFFICIAL_TIME_ZONE });
 };
 
 export const stopReservationCron = () => {

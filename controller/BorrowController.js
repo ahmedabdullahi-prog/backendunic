@@ -121,6 +121,7 @@ export const returnBook = async (req, res, next) => {
     borrow.status = "returned";
     borrow.returnedAt = new Date();
     await borrow.save();
+    await logActivity(borrow.borrower._id, "return", borrow._id);
 
     // Increase available copies
     await Book.findByIdAndUpdate(borrow.book._id, { $inc: { availableCopies: 1 } });
