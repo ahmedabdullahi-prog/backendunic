@@ -54,11 +54,19 @@ export const sendMessage = async (req, res) => {
   try {
     const { text, attachments, meetingLink, whiteboardLink, codingLabLink, examLink } = req.body;
 
+    if (text !== undefined && (typeof text !== "string" || text.length > 10000)) {
+      return res.status(400).json({ success: false, message: "Message text must be a string under 10,000 characters" });
+    }
+    if (attachments !== undefined && !Array.isArray(attachments)) {
+      return res.status(400).json({ success: false, message: "Attachments must be a list" });
+    }
     if (!text?.trim() && !attachments?.length && !meetingLink && !whiteboardLink && !codingLabLink && !examLink) {
       return res.status(400).json({ success: false, message: "Announcement cannot be empty" });
     }
 
-    const cleanAttachments = (attachments || []).filter((a) => ALLOWED_ATTACHMENT_KINDS.includes(a.kind));
+    const cleanAttachments = (attachments || []).filter(
+      (attachment) => attachment && ALLOWED_ATTACHMENT_KINDS.includes(attachment.kind)
+    );
 
     const message = await Message.create({
       groupId: req.group._id,

@@ -1,5 +1,6 @@
 import Group from "../model/Group.js";
 import ModerationLog from "../model/ModerationLog.js";
+import { ensureUserGroups, isUserEligibleForGroup } from "../services/groupProvisioning.js";
 
 /**
  * SECURITY: "Never trust frontend roles/permissions. Validate every API."
@@ -11,12 +12,20 @@ import ModerationLog from "../model/ModerationLog.js";
 // Attaches req.group and req.membership (or 403s if the user isn't an active member).
 export const requireActiveMembership = async (req, res, next) => {
   try {
-    const group = await Group.findById(req.params.groupId || req.params.id);
+    let group = await Group.findById(req.params.groupId || req.params.id);
     if (!group) return res.status(404).json({ success: false, message: "Group not found" });
 
-    const membership = group.findMember(req.user._id);
     const isUniversityAdmin = req.user.role === "admin";
+    let membership = group.findMember(req.user._id);
 
+    if (!isUniversityAdmin && !(await isUserEligibleForGroup(req.user, group))) {
+      return res.status(403).json({ success: false, message: "You are not eligible to access this group" });
+    }
+    if (!membership && !isUniversityAdmin) {
+      await ensureUserGroups(req.user);
+      group = await Group.findById(req.params.groupId || req.params.id);
+      membership = group?.findMember(req.user._id);
+    }
     if (!membership && !isUniversityAdmin) {
       return res.status(403).json({ success: false, message: "You are not a member of this group" });
     }

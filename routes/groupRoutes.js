@@ -7,7 +7,14 @@ import {
   requireCanParticipate,
 } from "../middleware/groupPermissions.js";
 
-import { getMyGroups, getGroup, searchGroups, getGroupMembers, updateGroupInfo, listDepartments } from "../controller/GroupController.js";
+import {
+  getMyGroups,
+  getGroup,
+  searchGroups,
+  getGroupMembers,
+  updateGroupInfo,
+  listDepartments,
+} from "../controller/GroupController.js";
 
 import {
   getGroupMessages,
@@ -53,7 +60,6 @@ router.use(protect);
 router.get("/mine", getMyGroups);
 router.get("/search", searchGroups);
 router.get("/departments", listDepartments);
-
 /* Every :groupId route below first confirms active, non-banned/suspended membership */
 router.use("/:groupId", requireActiveMembership);
 router.use("/:id", requireActiveMembership); // getGroup uses :id — keep both param names in sync
@@ -64,7 +70,7 @@ router.patch("/:groupId", requireGroupAdmin, updateGroupInfo); // Info tab edit 
 
 /* ---------- Messages tab ---------- */
 router.get("/:groupId/messages", getGroupMessages);
-router.post("/:groupId/messages", requireCanParticipate, requireAnnouncementAdmin, sendMessage);
+router.post("/:groupId/messages", requireCanParticipate, sendMessage);
 router.patch("/:groupId/messages/:messageId/pin", requireCanParticipate, requireAnnouncementAdmin, pinMessage);
 router.patch("/:groupId/messages/:messageId", requireCanParticipate, requireAnnouncementAdmin, editMessage);
 router.delete("/:groupId/messages/:messageId", requireCanParticipate, requireAnnouncementAdmin, deleteMessage);

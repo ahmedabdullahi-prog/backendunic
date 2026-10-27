@@ -2,158 +2,338 @@ import Group from "../model/Group.js";
 import Department from "../model/Department.js";
 import { getAcademicProfile } from "./academicProfile.js";
 
-/**
- * "No manual joining." Every verified user is synced into exactly the groups their role +
- * academic record imply, and re-synced on every login so class/course/department changes
- * propagate automatically (spec: "Membership must be synchronized automatically whenever
- * Student changes class / Teacher assigned new class / Course assignment changes /
- * Department changes").
- *
- * Bootstrap admin levels (who starts out able to send/manage in a given group):
- *  - Teacher of a course/class -> group_admin of that course/class group (Level 2).
- *  - University Administrators -> group_admin of every official group (see
- *    ensureAdministratorAccess below), matching "Administrators can access every official group."
- *  - System groups (university/department/teacher_group) start with NO group_admin until an
- *    Administrator grants one — students/teachers must never be able to self-appoint here.
- */
+const creationLocks = new Map();
 
-const findOrCreateGroup = async (query, createFields) => {
-  let group = await Group.findOne(query);
-  if (group) return group;
-  return Group.create({ ...query, ...createFields });
+const idOf = (value) => value?._id?.toString?.() ?? value?.toString?.() ?? null;
+const uniqueById = (items = []) => [
+  ...new Map(items.filter(Boolean).map((item) => [idOf(item), item])).values(),
+];
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const findOrCreateGroup = async (query, fields) => {
+  const key = JSON.stringify(
+    Object.fromEntries(
+      Object.entries(query).map(([name, value]) => [name, idOf(value) ?? value])
+    )
+  );
+  const existing = await Group.findOne(query);
+  if (existing) {
+    Object.assign(existing, fields);
+    await existing.save();
+    return existing;
+  }
+
+  const pending = creationLocks.get(key);
+  if (pending) return pending;
+
+  const creation = (async () => {
+    const created = await Group.findOne(query);
+    if (created) {
+      Object.assign(created, fields);
+      await created.save();
+      return created;
+    }
+    try {
+      return await Group.create({ ...query, ...fields });
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      const duplicate = await Group.findOne(query);
+      if (!duplicate) throw error;
+      return duplicate;
+    }
+  })();
+  creationLocks.set(key, creation);
+  try {
+    return await creation;
+  } finally {
+    creationLocks.delete(key);
+  }
 };
 
-const addMemberIfMissing = async (group, userId, role, adminLevel = null) => {
-  const existing = group.findMember(userId);
-  if (existing) return;
-  group.members.push({ user: userId, role, adminLevel });
-  group.stats.memberCount = group.members.length;
-  await group.save();
+const findDepartment = async (name) => {
+  const normalized = typeof name === "string" ? name.trim() : "";
+  if (!normalized) return null;
+  let department = await findExistingDepartment(normalized);
+  if (!department) department = await Department.create({ name: normalized });
+  return department;
 };
 
-const ensureAdminLevel = async (group, userId, adminLevel) => {
-  const member = group.findMember(userId);
-  if (!member) return;
-  if (member.adminLevel !== adminLevel) {
-    member.adminLevel = adminLevel;
+const findExistingDepartment = (name) => {
+  const normalized = typeof name === "string" ? name.trim() : "";
+  if (!normalized) return null;
+  return Department.findOne({ name: new RegExp(`^${escapeRegex(normalized)}$`, "i") });
+};
+
+const departmentForCourse = async (course, fallbackDepartment) => {
+  const name = typeof course?.department === "string" ? course.department.trim() : "";
+  return name ? findDepartment(name) : fallbackDepartment;
+};
+
+const addMemberIfMissing = async (group, userId, role) => {
+  const result = await Group.updateOne(
+    { _id: group._id, "members.user": { $ne: userId } },
+    {
+      $push: { members: { user: userId, role } },
+      $inc: { "stats.memberCount": 1 },
+    }
+  );
+  if (result.modifiedCount) return;
+
+  await Group.updateOne(
+    { _id: group._id, "members.user": userId, "members.role": { $ne: role } },
+    { $set: { "members.$.role": role } }
+  );
+};
+
+const ensureAdminLevel = async (group, userId) => {
+  await Group.updateOne(
+    { _id: group._id, "members.user": userId, "members.role": "teacher" },
+    { $set: { "members.$.adminLevel": "group_admin" } }
+  );
+};
+
+const addDesiredGroup = async (desired, query, fields, role, userId, isAssignedTeacher = false) => {
+  const group = await findOrCreateGroup(query, fields);
+  desired.add(group._id.toString());
+  await addMemberIfMissing(group, userId, role);
+  if (isAssignedTeacher) await ensureAdminLevel(group, userId);
+};
+
+const removeIneligibleMemberships = async (userId, eligibleGroupIds) => {
+  const existingGroups = await Group.find({ "members.user": userId });
+  for (const group of existingGroups) {
+    if (eligibleGroupIds.has(group._id.toString())) continue;
+    group.members = group.members.filter((member) => idOf(member.user) !== idOf(userId));
+    group.stats.memberCount = group.members.length;
     await group.save();
   }
 };
 
-const findOrCreateDepartmentByName = async (name) => {
-  if (!name) return null;
-  let dept = await Department.findOne({ name });
-  if (!dept) dept = await Department.create({ name });
-  return dept;
-};
-
 export const ensureUserGroups = async (user) => {
-  const jobs = [];
-
-  // 1. University-wide group — everyone joins automatically.
-  jobs.push(
-    (async () => {
-      const group = await findOrCreateGroup(
-        { type: "university" },
-        { name: "UNISO Community", managedBy: "system" }
-      );
-      await addMemberIfMissing(group, user._id, user.role === "admin" ? "admin" : "student");
-    })()
-  );
+  const userId = user?._id;
+  if (!userId || !["admin", "student", "teacher"].includes(user.role)) return;
 
   if (user.role === "admin") {
-    // University Administrators get group_admin on every official group — handled separately
-    // below via ensureAdministratorAccess() since it must sweep ALL existing groups, not just
-    // ones implied by an academic profile (admins typically don't have one).
-    await Promise.all(jobs);
     await ensureAdministratorAccess(user);
     return;
   }
 
+  const desired = new Set();
+  await addDesiredGroup(
+    desired,
+    { type: "university" },
+    { name: "UNISO Community", managedBy: "system" },
+    user.role,
+    userId
+  );
+
   const resolved = await getAcademicProfile(user);
-  if (!resolved) {
-    await Promise.all(jobs);
+  if (!resolved || resolved.kind !== user.role) {
+    await removeIneligibleMemberships(userId, desired);
     return;
   }
 
   const { kind, profile } = resolved;
-  const departmentName = profile.department;
-  const semester = kind === "student" ? profile.semester : null;
-  const department = departmentName ? await findOrCreateDepartmentByName(departmentName) : null;
-
-  // 2. Department group (system-managed; students AND teachers join, teachers cannot manage it)
+  const department = await findDepartment(profile.department);
+  const teacherDepartments = new Map();
+  if (department) teacherDepartments.set(department._id.toString(), department);
+  if (kind === "teacher") {
+    for (const course of uniqueById([
+      ...(profile.courses || []),
+      ...uniqueById(profile.classes).map((cls) => cls.courseId).filter(Boolean),
+    ])) {
+      const relevantDepartment = await departmentForCourse(course, department);
+      if (relevantDepartment) teacherDepartments.set(relevantDepartment._id.toString(), relevantDepartment);
+    }
+  }
   if (department) {
-    jobs.push(
-      (async () => {
-        const group = await findOrCreateGroup(
-          { type: "department", departmentId: department._id },
-          { name: department.name, managedBy: "system" }
-        );
-        await addMemberIfMissing(group, user._id, kind === "teacher" ? "teacher" : "student");
-      })()
+    await addDesiredGroup(
+      desired,
+      { type: "department", departmentId: department._id },
+      { name: department.name, managedBy: "system" },
+      kind,
+      userId
     );
   }
 
-  // 3. Class groups — the assigned teacher becomes group_admin (Level 2) automatically.
-  for (const cls of profile.classes || []) {
-    jobs.push(
-      (async () => {
-        const group = await findOrCreateGroup(
-          { type: "class", classId: cls._id },
-          { name: cls.classCode, courseId: cls.courseId, semester: cls.semester, managedBy: "teacher" }
-        );
-        await addMemberIfMissing(group, user._id, kind === "teacher" ? "teacher" : "student");
-        if (kind === "teacher") await ensureAdminLevel(group, user._id, "group_admin");
-      })()
+  const classes = uniqueById(profile.classes);
+  const classCourses = classes.map((cls) => cls.courseId).filter(Boolean);
+  const assignedCourses = uniqueById([
+    ...(kind === "teacher" ? profile.courses || [] : profile.enrolledCourses || []),
+    ...classCourses,
+  ]);
+
+  for (const cls of classes) {
+    if (!cls._id || !cls.classCode) continue;
+    await addDesiredGroup(
+      desired,
+      { type: "class", classId: cls._id },
+      { name: cls.classCode, courseId: cls.courseId?._id ?? cls.courseId, semester: cls.semester, managedBy: "teacher" },
+      kind,
+      userId,
+      kind === "teacher"
     );
   }
 
-  // 4. Course groups — same pattern.
-  const courses = kind === "teacher" ? profile.courses || [] : profile.enrolledCourses || [];
-  for (const course of courses) {
-    jobs.push(
-      (async () => {
-        const group = await findOrCreateGroup(
-          { type: "course", courseId: course._id },
-          { name: course.title, courseCode: course.courseCode, semester: course.semester, managedBy: "teacher" }
-        );
-        await addMemberIfMissing(group, user._id, kind === "teacher" ? "teacher" : "student");
-        if (kind === "teacher") await ensureAdminLevel(group, user._id, "group_admin");
-      })()
+  const semesterDepartments = new Map();
+  if (kind === "student") {
+    const semester = Number(profile.semester);
+    if (Number.isInteger(semester) && semester > 0) {
+      semesterDepartments.set(`${idOf(department) ?? "university"}:${semester}`, {
+        semester,
+        departmentId: department?._id,
+        departmentName: department?.name,
+      });
+    }
+  } else {
+    for (const cls of classes) {
+      const semester = Number(cls.semester);
+      if (!Number.isInteger(semester) || semester <= 0) continue;
+      const courseDepartment = await departmentForCourse(cls.courseId, department);
+      semesterDepartments.set(`${idOf(courseDepartment) ?? "university"}:${semester}`, {
+        semester,
+        departmentId: courseDepartment?._id,
+        departmentName: courseDepartment?.name,
+      });
+    }
+    for (const course of uniqueById(profile.courses)) {
+      const semester = Number(course.semester);
+      if (!Number.isInteger(semester) || semester <= 0) continue;
+      const courseDepartment = await departmentForCourse(course, department);
+      semesterDepartments.set(`${idOf(courseDepartment) ?? "university"}:${semester}`, {
+        semester,
+        departmentId: courseDepartment?._id,
+        departmentName: courseDepartment?.name,
+      });
+    }
+  }
+
+  for (const { semester, departmentId, departmentName } of semesterDepartments.values()) {
+    const query = { type: "semester", semester };
+    if (departmentId) query.departmentId = departmentId;
+    await addDesiredGroup(
+      desired,
+      query,
+      { name: `${departmentName || "University"} — Semester ${semester}`, managedBy: "system" },
+      kind,
+      userId
     );
   }
 
-  // 5. Teacher-only department group — invisible to students by construction (only ever
-  // populated with kind === "teacher"; students never enter this branch).
-  if (kind === "teacher" && department) {
-    jobs.push(
-      (async () => {
-        const group = await findOrCreateGroup(
-          { type: "teacher_group", departmentId: department._id },
-          { name: `${department.name} Teachers`, managedBy: "system" }
-        );
-        await addMemberIfMissing(group, user._id, "teacher");
-      })()
+  for (const course of assignedCourses) {
+    if (!course?._id || !course.title) continue;
+    await addDesiredGroup(
+      desired,
+      { type: "course", courseId: course._id },
+      {
+        name: course.title,
+        courseCode: course.courseCode,
+        semester: course.semester,
+        managedBy: "teacher",
+      },
+      kind,
+      userId,
+      kind === "teacher"
     );
   }
 
-  await Promise.all(jobs);
+  if (kind === "teacher") {
+    for (const teacherDepartment of teacherDepartments.values()) {
+      await addDesiredGroup(
+        desired,
+        { type: "department", departmentId: teacherDepartment._id },
+        { name: teacherDepartment.name, managedBy: "system" },
+        "teacher",
+        userId
+      );
+      await addDesiredGroup(
+        desired,
+        { type: "teacher_group", departmentId: teacherDepartment._id },
+        { name: `${teacherDepartment.name} Teachers`, managedBy: "system" },
+        "teacher",
+        userId
+      );
+    }
+  }
+
+  await removeIneligibleMemberships(userId, desired);
 };
 
-/** Administrators can access + manage every official group in the system. */
 export const ensureAdministratorAccess = async (adminUser) => {
   const groups = await Group.find({});
-  await Promise.all(
-    groups.map(async (group) => {
-      let member = group.findMember(adminUser._id);
-      if (!member) {
-        group.members.push({ user: adminUser._id, role: "admin", adminLevel: "group_admin" });
-        group.stats.memberCount = group.members.length;
-        await group.save();
-      } else if (member.adminLevel !== "group_admin") {
-        member.adminLevel = "group_admin";
-        await group.save();
-      }
-    })
-  );
+  for (const group of groups) {
+    const member = group.findMember(adminUser._id);
+    if (!member) {
+      await Group.updateOne(
+        { _id: group._id, "members.user": { $ne: adminUser._id } },
+        {
+          $push: { members: { user: adminUser._id, role: "admin", adminLevel: "group_admin" } },
+          $inc: { "stats.memberCount": 1 },
+        }
+      );
+    } else if (member.role !== "admin" || member.adminLevel !== "group_admin") {
+      await Group.updateOne(
+        { _id: group._id, "members.user": adminUser._id },
+        { $set: { "members.$.role": "admin", "members.$.adminLevel": "group_admin" } }
+      );
+    }
+  }
+};
+
+export const isUserEligibleForGroup = async (user, group) => {
+  if (user?.role === "admin") return true;
+  if (!user || !group || !["student", "teacher"].includes(user.role)) return false;
+
+  if (group.type === "university") return true;
+  const resolved = await getAcademicProfile(user);
+  if (!resolved || resolved.kind !== user.role) return false;
+
+  const { kind, profile } = resolved;
+  const department = await findExistingDepartment(profile.department);
+  const groupDepartmentId = idOf(group.departmentId);
+  const classes = uniqueById(profile.classes);
+  const courses = uniqueById([
+    ...(kind === "teacher" ? profile.courses || [] : profile.enrolledCourses || []),
+    ...classes.map((cls) => cls.courseId).filter(Boolean),
+  ]);
+
+  const assignedDepartments = new Set(department ? [idOf(department._id)] : []);
+  if (kind === "teacher") {
+    for (const course of uniqueById([
+      ...(profile.courses || []),
+      ...classes.map((cls) => cls.courseId).filter(Boolean),
+    ])) {
+      const courseDepartment = await departmentForCourse(course, department);
+      if (courseDepartment) assignedDepartments.add(idOf(courseDepartment._id));
+    }
+  }
+
+  if (group.type === "department") return assignedDepartments.has(groupDepartmentId);
+  if (group.type === "teacher_group") return kind === "teacher" && assignedDepartments.has(groupDepartmentId);
+  if (group.type === "class") {
+    return classes.some((cls) => idOf(cls) === idOf(group.classId));
+  }
+  if (group.type === "course") {
+    return courses.some((course) => idOf(course) === idOf(group.courseId));
+  }
+  if (group.type !== "semester") return false;
+
+  const semester = Number(group.semester);
+  if (!Number.isInteger(semester) || semester <= 0) return false;
+  if (kind === "student") {
+    return Number(profile.semester) === semester && (!groupDepartmentId || assignedDepartments.has(groupDepartmentId));
+  }
+
+  const assignedSemesters = [];
+  for (const cls of classes) {
+    if (Number(cls.semester) !== semester) continue;
+    const courseDepartment = await departmentForCourse(cls.courseId, department);
+    if (!groupDepartmentId || idOf(courseDepartment) === groupDepartmentId) assignedSemesters.push(semester);
+  }
+  for (const course of uniqueById(profile.courses)) {
+    if (Number(course.semester) !== semester) continue;
+    const courseDepartment = await departmentForCourse(course, department);
+    if (!groupDepartmentId || idOf(courseDepartment) === groupDepartmentId) assignedSemesters.push(semester);
+  }
+  return assignedSemesters.length > 0;
 };
