@@ -4,6 +4,7 @@ import Teacher from "../model/Teacher.js";
 import User from "../model/User.js";
 import Registry from "../model/Registry.js";
 import UniversityStudent from "../model/UniversityStudent.js";
+import { ensureUserGroups } from "../services/groupProvisioning.js";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
 
@@ -12,7 +13,38 @@ import { catchAsync } from "../utils/catchAsync.js";
 // Your auth middleware should attach { _id, role } (or { teacherId }) to req.user.
 // Adjust the field name below to match your actual JWT payload.
 
-const getTeacherId = (req) => req.user._id;
+const getTeacherId = async (req) => {
+  const teacher = await Teacher.findOne({ userId: req.user._id }).select("_id");
+  if (!teacher) throw new AppError("Teacher profile not found", 404);
+  return teacher._id;
+};
+
+const synchronizeUserGroups = async (userId) => {
+  if (!userId) return;
+  const user = await User.findById(userId);
+  if (user) await ensureUserGroups(user);
+};
+
+const synchronizeClassStudentGroups = async (classRecord) => {
+  const studentRecords = await UniversityStudent.find({
+    $or: [
+      { classes: classRecord._id },
+      { _id: { $in: classRecord.students || [] } },
+    ],
+  }).select("userId registryId").lean();
+  const userIds = studentRecords.map((student) => student.userId).filter(Boolean);
+  const registryIds = studentRecords.map((student) => student.registryId).filter(Boolean);
+  const users = userIds.length || registryIds.length
+    ? await User.find({
+      role: "student",
+      $or: [
+        ...(userIds.length ? [{ _id: { $in: userIds } }] : []),
+        ...(registryIds.length ? [{ registryId: { $in: registryIds } }] : []),
+      ],
+    })
+    : [];
+  await Promise.all(users.map((user) => ensureUserGroups(user)));
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/teacher/dashboard
@@ -20,7 +52,7 @@ const getTeacherId = (req) => req.user._id;
 //          upcoming exams list + recent enrollments
 // ─────────────────────────────────────────────────────────────────────────────
 export const getTeacherDashboard = catchAsync(async (req, res) => {
-  const teacherId = getTeacherId(req);
+  const teacherId = await getTeacherId(req);
 
   // 1. Fetch all classes taught by this teacher (populate course info)
   const classes = await Class.find({ teacherId }).populate("courseId", "title courseCode credits");
@@ -96,7 +128,7 @@ export const getTeacherDashboard = catchAsync(async (req, res) => {
 // Returns: all classes the teacher owns, with course info and student count
 // ─────────────────────────────────────────────────────────────────────────────
 export const getTeacherClasses = catchAsync(async (req, res) => {
-  const teacherId = getTeacherId(req);
+  const teacherId = await getTeacherId(req);
 
   const classes = await Class.find({ teacherId })
     .populate("courseId", "title courseCode department credits description")
@@ -114,7 +146,7 @@ export const getTeacherClasses = catchAsync(async (req, res) => {
       description: c.courseId?.description ?? "",
     },
     semester: c.semester,
-    year: c.year,
+    year: c.academicYear,
     schedule: c.schedule ?? {},
     studentCount: c.students.length,
     createdAt: c.createdAt,
@@ -132,7 +164,7 @@ export const getTeacherClasses = catchAsync(async (req, res) => {
 // Returns: class info + full student roster
 // ─────────────────────────────────────────────────────────────────────────────
 export const getTeacherClassDetail = catchAsync(async (req, res) => {
-  const teacherId = getTeacherId(req);
+  const teacherId = await getTeacherId(req);
   const { classId } = req.params;
 
   const cls = await Class.findOne({ _id: classId, teacherId }).populate(
@@ -206,7 +238,7 @@ export const getTeacherClassDetail = catchAsync(async (req, res) => {
           description: cls.courseId?.description ?? "",
         },
         semester: cls.semester,
-        year: cls.year,
+        year: cls.academicYear,
         schedule: cls.schedule ?? {},
         studentCount: students.length,
         createdAt: cls.createdAt,
@@ -231,7 +263,7 @@ export const getTeacherClassDetail = catchAsync(async (req, res) => {
 // POST /api/teacher/classes
 // ─────────────────────────────────────────────────────────────────────────────
 export const createTeacherClass = catchAsync(async (req, res) => {
-  const teacherId = getTeacherId(req);
+  const teacherId = await getTeacherId(req);
   const { classCode, courseCode, title, department, credits, description, semester, year, schedule } = req.body;
 
   if (!classCode || !courseCode || !title || !semester || !year) {
@@ -247,13 +279,17 @@ export const createTeacherClass = catchAsync(async (req, res) => {
   // 2. Find or create Course
   let course = await Course.findOne({ courseCode: courseCode.trim().toUpperCase() });
   if (!course) {
+    if (!department?.trim()) {
+      throw new AppError("Department is required when creating a new course", 400);
+    }
     course = await Course.create({
       courseCode: courseCode.trim().toUpperCase(),
       title: title.trim(),
-      department: department?.trim() || "Computer Science",
+      department: department.trim(),
       credits: credits || 3,
       description: description?.trim() || "",
-      teacherId,
+      semester: Number(semester),
+      coordinator: teacherId,
     });
   }
 
@@ -263,10 +299,11 @@ export const createTeacherClass = catchAsync(async (req, res) => {
     courseId: course._id,
     teacherId,
     semester: Number(semester),
-    year: Number(year),
+    academicYear: String(year),
     students: [],
     schedule: schedule || {},
   });
+  await synchronizeUserGroups(req.user._id);
 
   res.status(201).json({
     status: "success",
@@ -280,7 +317,7 @@ export const createTeacherClass = catchAsync(async (req, res) => {
 // PUT /api/teacher/classes/:classId
 // ─────────────────────────────────────────────────────────────────────────────
 export const updateTeacherClass = catchAsync(async (req, res) => {
-  const teacherId = getTeacherId(req);
+  const teacherId = await getTeacherId(req);
   const { classId } = req.params;
   const { classCode, courseCode, title, department, credits, description, semester, year, schedule } = req.body;
 
@@ -299,7 +336,7 @@ export const updateTeacherClass = catchAsync(async (req, res) => {
   }
 
   if (semester) cls.semester = Number(semester);
-  if (year) cls.year = Number(year);
+  if (year) cls.academicYear = String(year);
   if (schedule) cls.schedule = schedule;
 
   // Update course details
@@ -314,6 +351,10 @@ export const updateTeacherClass = catchAsync(async (req, res) => {
   }
 
   await cls.save();
+  await Promise.all([
+    synchronizeUserGroups(req.user._id),
+    synchronizeClassStudentGroups(cls),
+  ]);
 
   res.status(200).json({
     status: "success",
@@ -327,9 +368,19 @@ export const updateTeacherClass = catchAsync(async (req, res) => {
 // DELETE /api/teacher/classes/:classId
 // ─────────────────────────────────────────────────────────────────────────────
 export const deleteTeacherClass = catchAsync(async (req, res) => {
-  const teacherId = getTeacherId(req);
+  const teacherId = await getTeacherId(req);
   const { classId } = req.params;
 
+  const assignedClass = await Class.findOne({ _id: classId, teacherId });
+  if (!assignedClass) {
+    throw new AppError("Class not found or you do not have permission", 404);
+  }
+  const studentsToSync = await UniversityStudent.find({
+    $or: [
+      { classes: classId },
+      { _id: { $in: assignedClass.students || [] } },
+    ],
+  }).select("userId registryId").lean();
   const cls = await Class.findOneAndDelete({ _id: classId, teacherId });
   if (!cls) {
     throw new AppError("Class not found or you do not have permission", 404);
@@ -340,6 +391,21 @@ export const deleteTeacherClass = catchAsync(async (req, res) => {
     { classes: classId },
     { $pull: { classes: classId } }
   );
+  const userIds = studentsToSync.map((student) => student.userId).filter(Boolean);
+  const registryIds = studentsToSync.map((student) => student.registryId).filter(Boolean);
+  const students = userIds.length || registryIds.length
+    ? await User.find({
+      role: "student",
+      $or: [
+        ...(userIds.length ? [{ _id: { $in: userIds } }] : []),
+        ...(registryIds.length ? [{ registryId: { $in: registryIds } }] : []),
+      ],
+    })
+    : [];
+  await Promise.all([
+    synchronizeUserGroups(req.user._id),
+    ...students.map((student) => ensureUserGroups(student)),
+  ]);
 
   res.status(200).json({
     status: "success",

@@ -8,6 +8,19 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../model/Meeting.js", () => ({
   default: { findOne: vi.fn(() => ({ lean: async () => mocks.meeting })) },
 }));
+vi.mock("../model/User.js", () => ({
+  default: {
+    findById: vi.fn(() => ({
+      select: () => ({
+        lean: async () => ({
+          name: "Ada Lovelace",
+          photo: "https://example.com/ada.jpg",
+          universityId: "UNI-001",
+        }),
+      }),
+    })),
+  },
+}));
 vi.mock("../model/Conversation.js", () => ({
   default: {
     findOne: vi.fn(() => ({
@@ -56,6 +69,7 @@ const meetingWith = (participants) => ({
   participants: participants.map(({ user, role }) => ({ user, role })),
   bannedUsers: [],
   isLocked: false,
+  allowScreenShare: true,
 });
 
 describe("collaboration socket authorization", () => {
@@ -98,8 +112,95 @@ describe("collaboration socket authorization", () => {
     const state = socket.emitted.find(({ event }) => event === "meeting:room-state");
     expect(socket.joined.has("meeting:ABC123")).toBe(true);
     expect(state.payload.participants).toMatchObject([
-      { userId: "guest-user", role: "participant" },
+      { userId: "guest-user", role: "participant", name: "Ada Lovelace", universityId: "UNI-001" },
     ]);
+  });
+
+  it("grants the camera to only one concurrent participant and releases it when switched off", async () => {
+    mocks.meeting = meetingWith([
+      { user: "host-user", role: "host" },
+      { user: "guest-user", role: "participant" },
+    ]);
+    const host = makeSocket("socket-host", "host-user");
+    const guest = makeSocket("socket-guest", "guest-user");
+    const io = makeIo();
+    registerMeetingSignaling(io, host);
+    registerMeetingSignaling(io, guest);
+    await host.handlers.get("meeting:join-room")({ meetingCode: "CAM001" });
+    await guest.handlers.get("meeting:join-room")({ meetingCode: "CAM001" });
+
+    let firstClaim;
+    host.handlers.get("meeting:camera-request")({}, (result) => { firstClaim = result; });
+    let secondClaim;
+    guest.handlers.get("meeting:camera-request")({}, (result) => { secondClaim = result; });
+    expect(firstClaim.granted).toBe(true);
+    expect(secondClaim.granted).toBe(false);
+
+    host.handlers.get("meeting:camera-release")();
+    guest.handlers.get("meeting:camera-request")({}, (result) => { secondClaim = result; });
+    expect(secondClaim.granted).toBe(true);
+  });
+
+  it("ignores client camera and screen-share state without server-granted ownership", async () => {
+    mocks.meeting = meetingWith([{ user: "guest-user", role: "participant" }]);
+    const guest = makeSocket("socket-guest", "guest-user");
+    const io = makeIo();
+    registerMeetingSignaling(io, guest);
+    await guest.handlers.get("meeting:join-room")({ meetingCode: "STATE01" });
+
+    guest.handlers.get("meeting:update-state")({
+      hasCameraOn: true,
+      isScreenSharing: true,
+      cameraTrackId: "spoofed-camera",
+      screenTrackId: "spoofed-screen",
+    });
+    const update = io.emitted.filter(({ event }) => event === "meeting:participants-updated").at(-1);
+    expect(update.payload.participants[0]).toMatchObject({
+      hasCameraOn: false,
+      isScreenSharing: false,
+      cameraTrackId: null,
+      screenTrackId: null,
+    });
+  });
+
+  it("requires a host-approved screen-share reservation and enforces one active sharer", async () => {
+    mocks.meeting = meetingWith([
+      { user: "host-user", role: "host" },
+      { user: "guest-user", role: "participant" },
+      { user: "other-user", role: "participant" },
+    ]);
+    const host = makeSocket("socket-host", "host-user");
+    const guest = makeSocket("socket-guest", "guest-user");
+    const other = makeSocket("socket-other", "other-user");
+    const io = makeIo();
+    registerMeetingSignaling(io, host);
+    registerMeetingSignaling(io, guest);
+    registerMeetingSignaling(io, other);
+    await host.handlers.get("meeting:join-room")({ meetingCode: "SHARE1" });
+    await guest.handlers.get("meeting:join-room")({ meetingCode: "SHARE1" });
+    await other.handlers.get("meeting:join-room")({ meetingCode: "SHARE1" });
+
+    guest.handlers.get("meeting:relay-event")({
+      event: "meeting:screen-share-requested",
+      payload: { requesterSocketId: "socket-other", requesterName: "Spoofed" },
+    });
+    const request = guest.emitted.find(({ event }) => event === "meeting:screen-share-requested");
+    expect(request.payload).toMatchObject({
+      requesterSocketId: "socket-guest",
+      requesterName: "Ada Lovelace",
+    });
+
+    host.handlers.get("meeting:relay-event")({
+      event: "meeting:screen-share-approved",
+      payload: { requesterSocketId: "socket-guest" },
+    });
+    let guestLease;
+    guest.handlers.get("meeting:screen-share-start")((result) => { guestLease = result; });
+    expect(guestLease.granted).toBe(true);
+
+    let otherLease;
+    other.handlers.get("meeting:screen-share-start")((result) => { otherLease = result; });
+    expect(otherLease.granted).toBe(false);
   });
 
   it("does not grant host actions from a client-supplied host role", async () => {

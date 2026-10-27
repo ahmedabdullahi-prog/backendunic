@@ -84,6 +84,7 @@ import analyticsRoutes from "./Analyticsroutes.js";
 import adminBorrowRouter from "./Borrow.js";
 import { uploadBookFiles } from "../middleware/uploadBookCover.js";
 import { getAdminSearchDetail, searchAdminData } from "../controller/adminSearchController.js";
+import { listAdminGroups, synchronizeAdminGroups } from "../controller/GroupController.js";
 
 const adminRoutes = express.Router();
 
@@ -100,6 +101,8 @@ adminRoutes.get("/search", isAdmin, searchAdminData);
 adminRoutes.get("/search/:type/:id", isAdmin, getAdminSearchDetail);
 adminRoutes.get("/analytics", isAdminOrLibrarian, getAnalytics);
 adminRoutes.use("/analytics", isAdminOrLibrarian, analyticsRoutes);
+adminRoutes.get("/groups", isAdmin, listAdminGroups);
+adminRoutes.post("/groups/sync", isAdmin, synchronizeAdminGroups);
 
 // ── Borrow management ───────────────────────────────────────────────────────
 adminRoutes.use("/borrows", isAdminOrLibrarian, adminBorrowRouter);
