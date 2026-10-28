@@ -15,10 +15,18 @@ const ChatMessageSchema = new mongoose.Schema(
     },
     text: {
       type:      String,
-      required:  true,
+      default:   "",
       trim:      true,
       maxlength: 4000,
     },
+    attachments: [{
+      name: { type: String, required: true, maxlength: 255 },
+      mimeType: { type: String, required: true, maxlength: 120 },
+      size: { type: Number, required: true, min: 1 },
+      publicId: { type: String, required: true },
+      resourceType: { type: String, enum: ["image", "video", "raw"], required: true },
+      format: { type: String, required: true, maxlength: 16 },
+    }],
     idempotencyKey: {
       type: String,
       trim: true,

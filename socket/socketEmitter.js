@@ -277,6 +277,23 @@ export const socketEmitter = {
         }
     },
 
+    emitChatRead: (conversationId, userId, messageIds) => {
+        if (!io) return;
+        io.to(`chat:${conversationId}`).emit("chat:read", {
+            conversationId: String(conversationId),
+            userId: String(userId),
+            messageIds,
+        });
+    },
+
+    emitChatMessageDeleted: (conversationId, messageId) => {
+        if (!io) return;
+        io.to(`chat:${conversationId}`).emit("chat:message_deleted", {
+            conversationId: String(conversationId),
+            messageId: String(messageId),
+        });
+    },
+
     /**
      * ─── MEETINGS ─────────────────────────────────────────────────────────
      */

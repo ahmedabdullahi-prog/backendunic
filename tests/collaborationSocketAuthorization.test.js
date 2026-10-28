@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   meeting: null,
   conversation: null,
+  universities: [],
 }));
 
 vi.mock("../model/Meeting.js", () => ({
@@ -16,6 +17,11 @@ vi.mock("../model/Meeting.js", () => ({
 }));
 vi.mock("../model/User.js", () => ({
   default: {
+    find: vi.fn(() => ({
+      select: () => ({
+        lean: async () => mocks.universities,
+      }),
+    })),
     findById: vi.fn(() => ({
       select: () => ({
         lean: async () => ({
@@ -82,6 +88,7 @@ describe("collaboration socket authorization", () => {
   beforeEach(() => {
     mocks.meeting = null;
     mocks.conversation = null;
+    mocks.universities = [{ _id: "user-1", universityId: "UNI-001" }];
   });
 
   it("rejects unauthenticated meeting joins", async () => {
@@ -455,9 +462,35 @@ describe("collaboration socket authorization", () => {
       payload: { conversationId: "conversation-1" },
     });
 
-    mocks.conversation = { _id: "conversation-1" };
+    mocks.conversation = {
+      _id: "conversation-1",
+      participants: [{ user: "user-1" }],
+    };
     await socket.handlers.get("chat:join")("conversation-1");
     expect(socket.joined.has("chat:conversation-1")).toBe(true);
+    socket.handlers.get("chat:leave")("conversation-1");
+    expect(socket.joined.has("chat:conversation-1")).toBe(false);
+  });
+
+  it("denies room joins when conversation participants no longer share a university", async () => {
+    const socket = makeSocket("socket-user", "user-1");
+    registerChatSocketHandlers(socket);
+    mocks.conversation = {
+      _id: "conversation-1",
+      participants: [{ user: "user-1" }, { user: "user-2" }],
+    };
+    mocks.universities = [
+      { _id: "user-1", universityId: "UNI-001" },
+      { _id: "user-2", universityId: "UNI-002" },
+    ];
+
+    await socket.handlers.get("chat:join")("conversation-1");
+
+    expect(socket.joined.has("chat:conversation-1")).toBe(false);
+    expect(socket.emitted).toContainEqual({
+      event: "chat:join-denied",
+      payload: { conversationId: "conversation-1" },
+    });
   });
 
   it("scopes private conversation updates to its participants' user rooms", () => {

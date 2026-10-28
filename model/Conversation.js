@@ -4,6 +4,7 @@ const ParticipantSchema = new mongoose.Schema(
   {
     user:     { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     joinedAt: { type: Date, default: Date.now },
+    unreadCount: { type: Number, default: 0, min: 0 },
   },
   { _id: false }
 );
