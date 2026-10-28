@@ -6,7 +6,13 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../model/Meeting.js", () => ({
-  default: { findOne: vi.fn(() => ({ lean: async () => mocks.meeting })) },
+  default: {
+    findOne: vi.fn(() => ({
+      lean: async () => mocks.meeting,
+      attendanceLog: mocks.meeting?.attendanceLog ?? [],
+      save: vi.fn(async () => {}),
+    })),
+  },
 }));
 vi.mock("../model/User.js", () => ({
   default: {
@@ -93,6 +99,24 @@ describe("collaboration socket authorization", () => {
     });
   });
 
+  it("rejects joins after the host has ended the meeting", async () => {
+    mocks.meeting = {
+      ...meetingWith([{ user: "host-user", role: "host" }]),
+      endedAt: new Date(),
+    };
+    const socket = makeSocket("socket-ended", "host-user");
+    const io = makeIo();
+    registerMeetingSignaling(io, socket);
+
+    await socket.handlers.get("meeting:join-room")({ meetingCode: "ABC123" });
+
+    expect(socket.joined.has("meeting:ABC123")).toBe(false);
+    expect(socket.emitted).toContainEqual({
+      event: "meeting:join-error",
+      payload: { message: "Meeting has ended" },
+    });
+  });
+
   it("uses the authenticated identity and stored role, ignoring spoofed join fields", async () => {
     mocks.meeting = meetingWith([
       { user: "guest-user", role: "participant" },
@@ -116,7 +140,116 @@ describe("collaboration socket authorization", () => {
     ]);
   });
 
-  it("grants the camera to only one concurrent participant and releases it when switched off", async () => {
+  it("treats a retry from the same socket as an idempotent room join", async () => {
+    mocks.meeting = meetingWith([{ user: "user-1", role: "participant" }]);
+    const socket = makeSocket("socket-retry", "user-1");
+    const io = makeIo();
+    registerMeetingSignaling(io, socket);
+
+    await socket.handlers.get("meeting:join-room")({ meetingCode: "RETRY1" });
+    await socket.handlers.get("meeting:join-room")({ meetingCode: "RETRY1" });
+
+    expect(socket.emitted.filter(({ event }) => event === "meeting:room-state")).toHaveLength(2);
+    expect(socket.emitted.filter(({ event }) => event === "meeting:join-error")).toHaveLength(0);
+    expect(socket.emitted.filter(({ event }) => event === "meeting:user-joined")).toHaveLength(1);
+  });
+
+  it("restores approved camera and meeting state when a participant reconnects", async () => {
+    mocks.meeting = meetingWith([
+      { user: "host-user", role: "host" },
+      { user: "guest-user", role: "participant" },
+    ]);
+    const host = makeSocket("socket-reconnect-host", "host-user");
+    const previousSocket = makeSocket("socket-reconnect-old", "guest-user");
+    const io = makeIo();
+    registerMeetingSignaling(io, host);
+    registerMeetingSignaling(io, previousSocket);
+    await host.handlers.get("meeting:join-room")({ meetingCode: "REJOIN1" });
+    await previousSocket.handlers.get("meeting:join-room")({ meetingCode: "REJOIN1" });
+
+    previousSocket.handlers.get("meeting:camera-request")({}, () => {});
+    host.handlers.get("meeting:camera-respond")({
+      accept: true,
+      targetSocketId: previousSocket.id,
+    });
+    previousSocket.handlers.get("meeting:update-state")({
+      isMuted: false,
+      hasCameraOn: true,
+      handRaised: true,
+      cameraTrackId: "camera-before-reconnect",
+    });
+    previousSocket.handlers.get("disconnect")();
+
+    const reconnectedSocket = makeSocket("socket-reconnect-new", "guest-user");
+    registerMeetingSignaling(io, reconnectedSocket);
+    await reconnectedSocket.handlers.get("meeting:join-room")({ meetingCode: "REJOIN1" });
+
+    const roomState = reconnectedSocket.emitted.find(({ event }) => event === "meeting:room-state");
+    const guest = roomState.payload.participants.find(({ userId }) => userId === "guest-user");
+    expect(guest).toMatchObject({
+      socketId: reconnectedSocket.id,
+      isMuted: false,
+      hasCameraOn: false,
+      handRaised: true,
+      connectionStatus: "connected",
+    });
+    expect(io.emitted).toContainEqual(expect.objectContaining({
+      event: "meeting:user-disconnected",
+      payload: expect.objectContaining({ temporary: true }),
+    }));
+    expect(reconnectedSocket.emitted).toContainEqual(expect.objectContaining({
+      event: "meeting:user-joined",
+      payload: expect.objectContaining({ reconnected: true }),
+    }));
+
+    let cameraLease;
+    reconnectedSocket.handlers.get("meeting:camera-request")({}, (result) => {
+      cameraLease = result;
+    });
+    expect(cameraLease).toEqual({ granted: true });
+  });
+
+  it("removes a disconnected participant after the reconnect grace period", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.meeting = meetingWith([
+        { user: "host-user", role: "host" },
+        { user: "guest-user", role: "participant" },
+      ]);
+      const host = makeSocket("socket-grace-host", "host-user");
+      const guest = makeSocket("socket-grace-guest", "guest-user");
+      const io = makeIo();
+      registerMeetingSignaling(io, host);
+      registerMeetingSignaling(io, guest);
+      await host.handlers.get("meeting:join-room")({ meetingCode: "GRACE1" });
+      await guest.handlers.get("meeting:join-room")({ meetingCode: "GRACE1" });
+
+      guest.handlers.get("disconnect")();
+      const reconnectingUpdate = io.emitted
+        .filter(({ event }) => event === "meeting:participants-updated")
+        .at(-1);
+      expect(reconnectingUpdate.payload.participants).toContainEqual(
+        expect.objectContaining({ socketId: guest.id, connectionStatus: "reconnecting" })
+      );
+
+      await vi.advanceTimersByTimeAsync(10000);
+      await Promise.resolve();
+
+      const finalUpdate = io.emitted
+        .filter(({ event }) => event === "meeting:participants-updated")
+        .at(-1);
+      expect(finalUpdate.payload.participants.map(({ socketId }) => socketId))
+        .toEqual([host.id]);
+      expect(guest.emitted).toContainEqual(expect.objectContaining({
+        event: "meeting:user-disconnected",
+        payload: expect.objectContaining({ socketId: guest.id, temporary: false }),
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets the host enable a camera immediately and requires host approval for participants", async () => {
     mocks.meeting = meetingWith([
       { user: "host-user", role: "host" },
       { user: "guest-user", role: "participant" },
@@ -129,16 +262,78 @@ describe("collaboration socket authorization", () => {
     await host.handlers.get("meeting:join-room")({ meetingCode: "CAM001" });
     await guest.handlers.get("meeting:join-room")({ meetingCode: "CAM001" });
 
-    let firstClaim;
-    host.handlers.get("meeting:camera-request")({}, (result) => { firstClaim = result; });
-    let secondClaim;
-    guest.handlers.get("meeting:camera-request")({}, (result) => { secondClaim = result; });
-    expect(firstClaim.granted).toBe(true);
-    expect(secondClaim.granted).toBe(false);
+    let hostClaim;
+    host.handlers.get("meeting:camera-request")({}, (result) => { hostClaim = result; });
+    let guestClaim;
+    guest.handlers.get("meeting:camera-request")({}, (result) => { guestClaim = result; });
+    expect(hostClaim).toEqual({ granted: true });
+    expect(guestClaim).toMatchObject({ granted: false, pending: true });
+    expect(io.emitted).toContainEqual({
+      room: "socket-host",
+      event: "meeting:camera-requested",
+      payload: { requesterSocketId: "socket-guest", requesterName: "Ada Lovelace" },
+    });
 
-    host.handlers.get("meeting:camera-release")();
-    guest.handlers.get("meeting:camera-request")({}, (result) => { secondClaim = result; });
-    expect(secondClaim.granted).toBe(true);
+    host.handlers.get("meeting:camera-respond")({ accept: true, targetSocketId: "socket-guest" });
+    expect(io.emitted).toContainEqual({
+      room: "socket-guest",
+      event: "meeting:camera-approved",
+      payload: { requesterSocketId: "socket-guest" },
+    });
+
+    guest.handlers.get("meeting:camera-request")({}, (result) => { guestClaim = result; });
+    expect(guestClaim.granted).toBe(true);
+  });
+
+  it("blocks a second screen share and non-presenter cameras while someone is presenting", async () => {
+    mocks.meeting = meetingWith([
+      { user: "host-user", role: "host" },
+      { user: "guest-user", role: "participant" },
+      { user: "other-user", role: "participant" },
+      { user: "fourth-user", role: "participant" },
+      { user: "late-user", role: "participant" },
+    ]);
+    const host = makeSocket("socket-host-share", "host-user");
+    const guest = makeSocket("socket-guest-share", "guest-user");
+    const other = makeSocket("socket-other-share", "other-user");
+    const fourth = makeSocket("socket-fourth-share", "fourth-user");
+    const io = makeIo();
+    registerMeetingSignaling(io, host);
+    registerMeetingSignaling(io, guest);
+    registerMeetingSignaling(io, other);
+    registerMeetingSignaling(io, fourth);
+    await host.handlers.get("meeting:join-room")({ meetingCode: "CAMSHR" });
+    await guest.handlers.get("meeting:join-room")({ meetingCode: "CAMSHR" });
+    await other.handlers.get("meeting:join-room")({ meetingCode: "CAMSHR" });
+    await fourth.handlers.get("meeting:join-room")({ meetingCode: "CAMSHR" });
+
+    let hostShare;
+    host.handlers.get("meeting:screen-share-start")((result) => { hostShare = result; });
+    expect(hostShare.granted).toBe(true);
+
+    let guestShare;
+    guest.handlers.get("meeting:screen-share-start")((result) => { guestShare = result; });
+    expect(guestShare.granted).toBe(false);
+    let otherShare;
+    other.handlers.get("meeting:screen-share-start")((result) => { otherShare = result; });
+    expect(otherShare.granted).toBe(false);
+
+    let guestCam;
+    guest.handlers.get("meeting:camera-request")({}, (result) => { guestCam = result; });
+    expect(guestCam.granted).toBe(false);
+    expect(guestCam.pending).toBeUndefined();
+    let fourthCam;
+    fourth.handlers.get("meeting:camera-request")({}, (result) => { fourthCam = result; });
+    expect(fourthCam.granted).toBe(false);
+    expect(fourthCam.pending).toBeUndefined();
+
+    const late = makeSocket("socket-late-share", "late-user");
+    registerMeetingSignaling(io, late);
+    await late.handlers.get("meeting:join-room")({ meetingCode: "CAMSHR" });
+    expect(late.emitted).toContainEqual({ event: "meeting:force-camera-off" });
+    let lateCam;
+    late.handlers.get("meeting:camera-request")({}, (result) => { lateCam = result; });
+    expect(lateCam.granted).toBe(false);
   });
 
   it("ignores client camera and screen-share state without server-granted ownership", async () => {
@@ -201,6 +396,28 @@ describe("collaboration socket authorization", () => {
     let otherLease;
     other.handlers.get("meeting:screen-share-start")((result) => { otherLease = result; });
     expect(otherLease.granted).toBe(false);
+
+    other.handlers.get("meeting:relay-event")({
+      event: "meeting:screen-share-requested",
+      payload: {},
+    });
+    expect(io.emitted).toContainEqual(expect.objectContaining({
+      room: "socket-other",
+      event: "meeting:screen-share-denied",
+      payload: expect.objectContaining({ reason: "Another participant is already sharing their screen." }),
+    }));
+
+    guest.handlers.get("meeting:screen-share-ended")();
+    other.handlers.get("meeting:relay-event")({
+      event: "meeting:screen-share-requested",
+      payload: {},
+    });
+    host.handlers.get("meeting:relay-event")({
+      event: "meeting:screen-share-approved",
+      payload: { requesterSocketId: "socket-other" },
+    });
+    other.handlers.get("meeting:screen-share-start")((result) => { otherLease = result; });
+    expect(otherLease.granted).toBe(true);
   });
 
   it("does not grant host actions from a client-supplied host role", async () => {

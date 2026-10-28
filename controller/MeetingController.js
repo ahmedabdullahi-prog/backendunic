@@ -162,6 +162,9 @@ export const joinMeeting = async (req, res) => {
     if (!meeting) {
       return res.status(404).json({ success: false, message: "Meeting not found" });
     }
+    if (meeting.endedAt) {
+      return res.status(410).json({ success: false, message: "Meeting has ended" });
+    }
     if (isBanned(meeting, req.user._id) && !isHost(meeting, req.user._id)) {
       return res.status(403).json({ success: false, message: "You have been removed from this meeting" });
     }

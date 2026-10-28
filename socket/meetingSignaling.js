@@ -45,7 +45,8 @@ const getRoom = (code) => {
   if (!liveRooms.has(key)) {
     liveRooms.set(key, {
       participants: new Map(),
-      cameraOwnerSocketId: null,
+      approvedCameraSocketIds: new Set(),
+      pendingCameraSocketIds: new Set(),
       screenShareOwnerSocketId: null,
       approvedScreenShareSocketIds: new Set(),
       pendingScreenShareSocketIds: new Set(),
@@ -69,7 +70,34 @@ const serializeParticipants = (room) =>
     universityId: p.universityId ?? null,
     screenTrackId: p.screenTrackId ?? null,
     cameraTrackId: p.cameraTrackId ?? null,
+    connectionStatus: p.connectionStatus ?? "connected",
   }));
+
+const DISCONNECT_GRACE_MS = 10000;
+
+const clearMediaOwnership = (room, socketId) => {
+  room.approvedCameraSocketIds.delete(socketId);
+  room.pendingCameraSocketIds.delete(socketId);
+  room.approvedScreenShareSocketIds.delete(socketId);
+  room.pendingScreenShareSocketIds.delete(socketId);
+  if (room.screenShareOwnerSocketId === socketId) room.screenShareOwnerSocketId = null;
+};
+
+const forceCamerasOffExcept = (io, room, _code, allowedSocketId) => {
+  room.participants.forEach((other, otherSocketId) => {
+    if (otherSocketId === allowedSocketId) return;
+    const shouldStopCamera = other.hasCameraOn
+      || room.approvedCameraSocketIds.has(otherSocketId)
+      || room.pendingCameraSocketIds.has(otherSocketId);
+    room.approvedCameraSocketIds.delete(otherSocketId);
+    room.pendingCameraSocketIds.delete(otherSocketId);
+    if (other.hasCameraOn) {
+      other.hasCameraOn = false;
+      other.cameraTrackId = null;
+    }
+    if (shouldStopCamera) io.to(otherSocketId).emit("meeting:force-camera-off");
+  });
+};
 
 export const registerMeetingSignaling = (io, socket) => {
   let currentRoom = null;
@@ -93,6 +121,10 @@ export const registerMeetingSignaling = (io, socket) => {
 
     if (!meeting) {
       socket.emit("meeting:join-error", { message: "Meeting not found" });
+      return;
+    }
+    if (meeting.endedAt) {
+      socket.emit("meeting:join-error", { message: "Meeting has ended" });
       return;
     }
     const participant = (meeting.participants ?? []).find(
@@ -125,19 +157,50 @@ export const registerMeetingSignaling = (io, socket) => {
 
     if (currentRoom && currentRoom !== code) await leaveRoom();
     const room = getRoom(code);
+
+    const currentParticipant = room.participants.get(socket.id);
+    if (currentRoom === code && currentParticipant) {
+      if (currentParticipant.disconnectTimer) clearTimeout(currentParticipant.disconnectTimer);
+      currentParticipant.disconnectTimer = null;
+      currentParticipant.connectionStatus = "connected";
+      const existingPeers = [...room.participants.keys()].filter((id) => id !== socket.id);
+      socket.emit("meeting:existing-peers", { peers: existingPeers });
+      socket.emit("meeting:room-state", {
+        meetingCode: code,
+        participants: serializeParticipants(room),
+      });
+      io.to(`meeting:${code}`).emit("meeting:participants-updated", {
+        meetingCode: code,
+        participants: serializeParticipants(room),
+      });
+      return;
+    }
+
+    let reconnectState = null;
     for (const [existingSocketId, existing] of room.participants) {
       if (existing.userId !== String(userId) || existingSocketId === socket.id) continue;
+      const reconnected = existing.connectionStatus === "reconnecting";
+      if (reconnected) {
+        reconnectState = {
+          isMuted: existing.isMuted,
+          handRaised: existing.handRaised,
+          joinedAt: existing.joinedAt,
+          cameraWasApproved: existing.cameraWasApproved,
+          cameraWasOn: existing.cameraWasOn,
+        };
+      }
+      if (existing.disconnectTimer) clearTimeout(existing.disconnectTimer);
       room.participants.delete(existingSocketId);
-      if (room.cameraOwnerSocketId === existingSocketId) room.cameraOwnerSocketId = null;
-      if (room.screenShareOwnerSocketId === existingSocketId) room.screenShareOwnerSocketId = null;
-      room.approvedScreenShareSocketIds.delete(existingSocketId);
-      room.pendingScreenShareSocketIds.delete(existingSocketId);
-      io.to(existingSocketId).emit("meeting:duplicate-session");
+      clearMediaOwnership(room, existingSocketId);
+      if (!reconnected) {
+        io.to(existingSocketId).emit("meeting:duplicate-session");
+      }
       io.to(existingSocketId).emit("meeting:force-camera-off");
       io.to(existingSocketId).emit("meeting:screen-share-force-stop", { targetSocketId: existingSocketId });
       io.to(`meeting:${code}`).emit("meeting:user-disconnected", {
         socketId: existingSocketId,
         userId: String(userId),
+        temporary: reconnected,
       });
       const existingSocket = io.sockets.sockets.get(existingSocketId);
       existingSocket?.leave(`meeting:${code}`);
@@ -147,6 +210,13 @@ export const registerMeetingSignaling = (io, socket) => {
     currentUserId = String(userId);
     socket.join(`meeting:${code}`);
     room.allowScreenShare = meeting.allowScreenShare !== false;
+    if (
+      reconnectState?.cameraWasApproved &&
+      reconnectState.cameraWasOn &&
+      !room.screenShareOwnerSocketId
+    ) {
+      room.approvedCameraSocketIds.add(socket.id);
+    }
     const existingPeers = [...room.participants.keys()].filter((id) => id !== socket.id);
     room.participants.set(socket.id, {
       socketId: socket.id,
@@ -155,13 +225,17 @@ export const registerMeetingSignaling = (io, socket) => {
       photo: user.photo ?? null,
       role: isHost ? "host" : (participant.role || "participant"),
       authRole: isHost ? "host" : (participant.role || "participant"),
-      isMuted: true,
+      isMuted: reconnectState?.isMuted ?? true,
       hasCameraOn: false,
-      handRaised: false,
+      handRaised: reconnectState?.handRaised ?? false,
       isScreenSharing: false,
       universityId: user.universityId || user.studentId || null,
-      joinedAt: Date.now(),
+      joinedAt: reconnectState?.joinedAt ?? Date.now(),
+      connectionStatus: "connected",
     });
+    if (room.screenShareOwnerSocketId && room.screenShareOwnerSocketId !== socket.id) {
+      socket.emit("meeting:force-camera-off");
+    }
 
     socket.emit("meeting:existing-peers", { peers: existingPeers });
     socket.to(`meeting:${code}`).emit("meeting:user-joined", {
@@ -169,6 +243,7 @@ export const registerMeetingSignaling = (io, socket) => {
       userId: String(userId),
       role: isHost ? "host" : (participant.role || "participant"),
       meetingCode: code,
+      reconnected: Boolean(reconnectState),
     });
     socket.emit("meeting:room-state", {
       meetingCode: code,
@@ -216,23 +291,64 @@ export const registerMeetingSignaling = (io, socket) => {
       acknowledge?.({ granted: false, reason: "Only the screen-sharing participant can use a camera right now." });
       return;
     }
-    if (room.cameraOwnerSocketId && room.cameraOwnerSocketId !== socket.id) {
-      const owner = room.participants.get(room.cameraOwnerSocketId);
-      acknowledge?.({
-        granted: false,
-        reason: `${owner?.name || "Another participant"} is currently using the meeting camera.`,
-      });
+    const isHostActor = participant.authRole === "host" || participant.authRole === "moderator";
+    const alreadyApproved = room.approvedCameraSocketIds.has(socket.id);
+    const isPresenter = room.screenShareOwnerSocketId === socket.id;
+    if (isHostActor || alreadyApproved || isPresenter) {
+      room.pendingCameraSocketIds.delete(socket.id);
+      room.approvedCameraSocketIds.add(socket.id);
+      acknowledge?.({ granted: true });
       return;
     }
-    room.cameraOwnerSocketId = socket.id;
-    acknowledge?.({ granted: true });
+    room.pendingCameraSocketIds.add(socket.id);
+    room.participants.forEach((other, otherSocketId) => {
+      if (other.authRole !== "host" && other.authRole !== "moderator") return;
+      io.to(otherSocketId).emit("meeting:camera-requested", {
+        requesterSocketId: socket.id,
+        requesterName: participant.name,
+      });
+    });
+    acknowledge?.({ granted: false, pending: true, reason: "Waiting for the host to approve your camera." });
+  });
+
+  socket.on("meeting:camera-respond", ({ accept, targetSocketId } = {}) => {
+    const room = currentRoom && liveRooms.get(currentRoom);
+    const actor = room?.participants.get(socket.id);
+    if (!room || !actor || (actor.authRole !== "host" && actor.authRole !== "moderator")) return;
+    if (!targetSocketId || !room.participants.has(targetSocketId)) return;
+    if (!room.pendingCameraSocketIds.has(targetSocketId)) return;
+    room.pendingCameraSocketIds.delete(targetSocketId);
+    if (accept) {
+      if (room.screenShareOwnerSocketId && room.screenShareOwnerSocketId !== targetSocketId) {
+        io.to(targetSocketId).emit("meeting:camera-denied", {
+          requesterSocketId: targetSocketId,
+          reason: "Only the screen-sharing participant can use a camera right now.",
+        });
+        return;
+      }
+      room.approvedCameraSocketIds.add(targetSocketId);
+      io.to(targetSocketId).emit("meeting:camera-approved", { requesterSocketId: targetSocketId });
+      return;
+    }
+    io.to(targetSocketId).emit("meeting:camera-denied", { requesterSocketId: targetSocketId });
+  });
+
+  socket.on("meeting:camera-cancel", () => {
+    const room = currentRoom && liveRooms.get(currentRoom);
+    if (!room) return;
+    room.pendingCameraSocketIds.delete(socket.id);
+    room.participants.forEach((other, otherSocketId) => {
+      if (other.authRole !== "host" && other.authRole !== "moderator") return;
+      io.to(otherSocketId).emit("meeting:camera-request-cancelled", { requesterSocketId: socket.id });
+    });
   });
 
   socket.on("meeting:camera-release", () => {
     const room = currentRoom && liveRooms.get(currentRoom);
     const participant = room?.participants.get(socket.id);
-    if (!room || !participant || room.cameraOwnerSocketId !== socket.id) return;
-    room.cameraOwnerSocketId = null;
+    if (!room || !participant) return;
+    room.approvedCameraSocketIds.delete(socket.id);
+    room.pendingCameraSocketIds.delete(socket.id);
     participant.hasCameraOn = false;
     participant.cameraTrackId = null;
     io.to(`meeting:${currentRoom}`).emit("meeting:participants-updated", {
@@ -261,13 +377,7 @@ export const registerMeetingSignaling = (io, socket) => {
     room.screenShareOwnerSocketId = socket.id;
     room.approvedScreenShareSocketIds.delete(socket.id);
     room.pendingScreenShareSocketIds.delete(socket.id);
-    room.participants.forEach((other, otherSocketId) => {
-      if (otherSocketId === socket.id || !other.hasCameraOn) return;
-      other.hasCameraOn = false;
-      other.cameraTrackId = null;
-      if (room.cameraOwnerSocketId === otherSocketId) room.cameraOwnerSocketId = null;
-      io.to(otherSocketId).emit("meeting:force-camera-off");
-    });
+    forceCamerasOffExcept(io, room, currentRoom, socket.id);
     io.to(`meeting:${currentRoom}`).emit("meeting:participants-updated", {
       meetingCode: currentRoom,
       participants: serializeParticipants(room),
@@ -297,11 +407,11 @@ export const registerMeetingSignaling = (io, socket) => {
 
     if (typeof isMuted        === "boolean") p.isMuted        = isMuted;
     if (typeof handRaised     === "boolean") p.handRaised     = handRaised;
-    if (hasCameraOn === true && room.cameraOwnerSocketId === socket.id) p.hasCameraOn = true;
+    if (hasCameraOn === true && room.approvedCameraSocketIds.has(socket.id)) p.hasCameraOn = true;
     if (hasCameraOn === false) {
       p.hasCameraOn = false;
       p.cameraTrackId = null;
-      if (room.cameraOwnerSocketId === socket.id) room.cameraOwnerSocketId = null;
+      room.approvedCameraSocketIds.delete(socket.id);
     }
     if (isScreenSharing === true && room.screenShareOwnerSocketId === socket.id) {
       p.isScreenSharing = true;
@@ -312,7 +422,7 @@ export const registerMeetingSignaling = (io, socket) => {
       room.screenShareOwnerSocketId = null;
     }
 
-    if (room.cameraOwnerSocketId === socket.id && cameraTrackId !== undefined) p.cameraTrackId = cameraTrackId;
+    if (room.approvedCameraSocketIds.has(socket.id) && cameraTrackId !== undefined) p.cameraTrackId = cameraTrackId;
     if (room.screenShareOwnerSocketId === socket.id && screenTrackId !== undefined) p.screenTrackId = screenTrackId;
 
     // Broadcast presenter change separately so clients can react
@@ -352,7 +462,8 @@ export const registerMeetingSignaling = (io, socket) => {
       const target = room.participants.get(targetSocketId);
       target.hasCameraOn = false;
       target.cameraTrackId = null;
-      if (room.cameraOwnerSocketId === targetSocketId) room.cameraOwnerSocketId = null;
+      room.approvedCameraSocketIds.delete(targetSocketId);
+      room.pendingCameraSocketIds.delete(targetSocketId);
       io.to(targetSocketId).emit("meeting:force-camera-off");
     } else if (action === "make-presenter" && targetSocketId) {
       const target = room.participants.get(targetSocketId);
@@ -362,13 +473,11 @@ export const registerMeetingSignaling = (io, socket) => {
     } else if (action === "remove-user" && targetSocketId) {
       const target = room.participants.get(targetSocketId);
       if (!target || target.authRole === "host") return;
-      if (room.cameraOwnerSocketId === targetSocketId) room.cameraOwnerSocketId = null;
-      if (room.screenShareOwnerSocketId === targetSocketId) {
-        room.screenShareOwnerSocketId = null;
+      const wasSharing = room.screenShareOwnerSocketId === targetSocketId;
+      clearMediaOwnership(room, targetSocketId);
+      if (wasSharing) {
         io.to(`meeting:${currentRoom}`).emit("meeting:presenter-changed", { presenterId: null });
       }
-      room.approvedScreenShareSocketIds.delete(targetSocketId);
-      room.pendingScreenShareSocketIds.delete(targetSocketId);
       io.to(targetSocketId).emit("meeting:kicked");
       const targetSocket = io.sockets.sockets.get(targetSocketId);
       if (targetSocket) {
@@ -404,18 +513,24 @@ export const registerMeetingSignaling = (io, socket) => {
 
   const leaveRoom = async () => {
     if (!currentRoom) return;
-    const room = getRoom(currentRoom);
+    const code = currentRoom;
+    const userId = currentUserId;
+    const roomName = `meeting:${code}`;
+    const room = liveRooms.get(code);
     const p = room.participants.get(socket.id);
+    currentRoom = null;
+    currentUserId = null;
+    socket.leave(roomName);
+
     if (p) {
+      if (p.disconnectTimer) clearTimeout(p.disconnectTimer);
       const durationSeconds = Math.floor((Date.now() - p.joinedAt) / 1000);
       room.participants.delete(socket.id);
-      if (room.cameraOwnerSocketId === socket.id) room.cameraOwnerSocketId = null;
-      if (room.screenShareOwnerSocketId === socket.id) room.screenShareOwnerSocketId = null;
-      room.approvedScreenShareSocketIds.delete(socket.id);
+      clearMediaOwnership(room, socket.id);
 
       // Update DB with attendance
       try {
-        const meeting = await Meeting.findOne({ meetingCode: currentRoom });
+        const meeting = await Meeting.findOne({ meetingCode: code });
         if (meeting) {
           let att = meeting.attendanceLog.find((a) => a.user.toString() === p.userId.toString());
           if (!att) {
@@ -439,25 +554,20 @@ export const registerMeetingSignaling = (io, socket) => {
       }
     }
 
-    socket.to(`meeting:${currentRoom}`).emit("meeting:user-disconnected", {
+    socket.to(roomName).emit("meeting:user-disconnected", {
       socketId: socket.id,
-      userId: currentUserId,
+      userId: p?.userId ?? userId,
+      temporary: false,
     });
 
-    io.to(`meeting:${currentRoom}`).emit("meeting:participants-updated", {
-      meetingCode: currentRoom,
+    io.to(roomName).emit("meeting:participants-updated", {
+      meetingCode: code,
       participants: serializeParticipants(room),
     });
 
-
-
     if (room.participants.size === 0) {
-      liveRooms.delete(currentRoom);
+      liveRooms.delete(code);
     }
-
-    socket.leave(`meeting:${currentRoom}`);
-    currentRoom = null;
-    currentUserId = null;
   };
 
   // Generic relay for whiteboard, notes, etc.
@@ -469,7 +579,22 @@ export const registerMeetingSignaling = (io, socket) => {
     if (HOST_RELAY_EVENTS.has(event) && actor.authRole !== "host" && actor.authRole !== "moderator") return;
 
     if (event === "meeting:screen-share-requested") {
-      if (actor.authRole === "host" || !room.allowScreenShare || room.screenShareOwnerSocketId) return;
+      if (actor.authRole === "host" || !room.allowScreenShare) return;
+      if (room.screenShareOwnerSocketId && room.screenShareOwnerSocketId !== socket.id) {
+        io.to(socket.id).emit("meeting:screen-share-denied", {
+          requesterSocketId: socket.id,
+          reason: "Another participant is already sharing their screen.",
+        });
+        return;
+      }
+      if (room.pendingScreenShareSocketIds.has(socket.id)) return;
+      if (room.pendingScreenShareSocketIds.size > 0 && !room.pendingScreenShareSocketIds.has(socket.id)) {
+        io.to(socket.id).emit("meeting:screen-share-denied", {
+          requesterSocketId: socket.id,
+          reason: "Another screen-share request is already pending.",
+        });
+        return;
+      }
       room.pendingScreenShareSocketIds.add(socket.id);
       socket.to(`meeting:${currentRoom}`).emit(event, {
         requesterSocketId: socket.id,
@@ -483,22 +608,18 @@ export const registerMeetingSignaling = (io, socket) => {
       room.pendingScreenShareSocketIds.delete(targetSocketId);
       const activeOwnerId = room.screenShareOwnerSocketId;
       if (activeOwnerId && activeOwnerId !== targetSocketId) {
-        const activeOwner = room.participants.get(activeOwnerId);
-        if (activeOwner) {
-          activeOwner.isScreenSharing = false;
-          activeOwner.screenTrackId = null;
-        }
-        io.to(activeOwnerId).emit("meeting:screen-share-force-stop", { targetSocketId: activeOwnerId });
+        io.to(targetSocketId).emit("meeting:screen-share-denied", {
+          requesterSocketId: targetSocketId,
+          reason: "Another participant is already sharing their screen.",
+        });
+        socket.to(`meeting:${currentRoom}`).emit("meeting:screen-share-request-cancelled", {
+          requesterSocketId: targetSocketId,
+        });
+        return;
       }
       room.screenShareOwnerSocketId = targetSocketId;
       room.approvedScreenShareSocketIds.add(targetSocketId);
-      room.participants.forEach((other, otherSocketId) => {
-        if (otherSocketId === targetSocketId || !other.hasCameraOn) return;
-        other.hasCameraOn = false;
-        other.cameraTrackId = null;
-        if (room.cameraOwnerSocketId === otherSocketId) room.cameraOwnerSocketId = null;
-        io.to(otherSocketId).emit("meeting:force-camera-off");
-      });
+      forceCamerasOffExcept(io, room, currentRoom, targetSocketId);
       io.to(`meeting:${currentRoom}`).emit("meeting:participants-updated", {
         meetingCode: currentRoom,
         participants: serializeParticipants(room),
@@ -566,6 +687,38 @@ export const registerMeetingSignaling = (io, socket) => {
   socket.on("meeting:leave-room", leaveRoom);
 
   socket.on("disconnect", () => {
-    leaveRoom();
+    if (!currentRoom) return;
+    const room = liveRooms.get(currentRoom);
+    const p = room?.participants.get(socket.id);
+    if (!p) {
+      leaveRoom();
+      return;
+    }
+    p.connectionStatus = "reconnecting";
+    p.cameraWasApproved = room.approvedCameraSocketIds.has(socket.id);
+    p.cameraWasOn = p.hasCameraOn;
+    p.hasCameraOn = false;
+    p.cameraTrackId = null;
+    if (room.screenShareOwnerSocketId === socket.id) {
+      p.isScreenSharing = false;
+      p.screenTrackId = null;
+      room.screenShareOwnerSocketId = null;
+      io.to(`meeting:${currentRoom}`).emit("meeting:presenter-changed", { presenterId: null });
+    }
+    room.approvedCameraSocketIds.delete(socket.id);
+    room.pendingCameraSocketIds.delete(socket.id);
+    io.to(`meeting:${currentRoom}`).emit("meeting:user-disconnected", {
+      socketId: socket.id,
+      userId: currentUserId,
+      temporary: true,
+    });
+    io.to(`meeting:${currentRoom}`).emit("meeting:participants-updated", {
+      meetingCode: currentRoom,
+      participants: serializeParticipants(room),
+    });
+    p.disconnectTimer = setTimeout(() => {
+      p.connectionStatus = "offline";
+      leaveRoom();
+    }, DISCONNECT_GRACE_MS);
   });
 };
