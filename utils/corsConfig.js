@@ -40,7 +40,7 @@ export const createCorsOptions = (env = process.env) => {
       "X-Requested-With",
       "Idempotency-Key",
       "X-SafeExamBrowser-ConfigKeyHash",
-      "X-UniCORE-SEB-Launch-Token",
+      "X-SafeExamBrowser-RequestHash",
     ],
     exposedHeaders: ["Set-Cookie"],
   };

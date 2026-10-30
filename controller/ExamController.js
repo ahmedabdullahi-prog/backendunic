@@ -21,6 +21,10 @@ import { validateLinuxTerminalQuestions } from "../utils/linuxTerminal.js";
 import { attachDesignSnapshots } from "../services/examDesignSnapshot.service.js";
 import { catchAsync } from "../utils/catchAsync.js";
 import { assertSebIfRequired } from "../utils/sebCheck.js";
+import {
+  clearSebSessionCookie,
+  invalidateSebSession,
+} from "../utils/sebSession.js";
 import crypto from "crypto";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -762,7 +766,13 @@ export const startExamSession = catchAsync(async (req, res) => {
 
   if (sebLaunch) {
     const boundSubmission = await Submission.findOneAndUpdate(
-      { _id: submission._id, examId, studentId, status: "in-progress" },
+      {
+        _id: submission._id,
+        examId,
+        studentId,
+        status: "in-progress",
+        sebLaunchTokenId: { $in: [null, sebLaunch._id] },
+      },
       {
         $set: {
           sebConfigKey: sebLaunch.sebConfigKey,
@@ -775,8 +785,19 @@ export const startExamSession = catchAsync(async (req, res) => {
       throw new AppError("The Safe Exam Browser session could not be bound to this attempt.", 503);
     }
     const boundLaunch = await ExamLaunchToken.findOneAndUpdate(
-      { _id: sebLaunch._id, examId, studentId, usedAt: { $ne: null } },
-      { $set: { submissionId: submission._id } },
+      {
+        _id: sebLaunch._id,
+        examId,
+        studentId,
+        usedAt: { $ne: null },
+        $or: [{ submissionId: null }, { submissionId: submission._id }],
+      },
+      {
+        $set: {
+          submissionId: submission._id,
+          connectedAt: new Date(),
+        },
+      },
       { returnDocument: "after", runValidators: true },
     );
     if (!boundLaunch) {
@@ -784,6 +805,16 @@ export const startExamSession = catchAsync(async (req, res) => {
     }
     submission.sebConfigKey = sebLaunch.sebConfigKey;
     submission.sebLaunchTokenId = sebLaunch._id;
+    console.info("[SEB launch]", {
+      stage: "exam-session-start",
+      reason: "connected",
+      launchTokenStatus: "consumed",
+      sessionBinding: "matched",
+      activeDeviceConflict: false,
+      examId: String(exam._id),
+      studentId: String(studentId),
+      attemptId: String(submission._id),
+    });
   }
 
   const questionsById = new Map(
@@ -843,6 +874,9 @@ export const startExamSession = catchAsync(async (req, res) => {
       serverTime: new Date().toISOString(),
       studentName: studentUser?.name || "",
       studentId: studentUser?.universityId || "",
+      ...(req.sebExamLaunch?.sebQuitUrl
+        ? { sebQuitUrl: req.sebExamLaunch.sebQuitUrl }
+        : {}),
     },
   });
 });
@@ -952,6 +986,12 @@ export const submitExam = catchAsync(async (req, res) => {
       throw new AppError("The exam deadline has passed. Saved answers were finalized.", 410);
     }
     if (latest && latest.status !== "in-progress") {
+      await invalidateSebSession({
+        examId,
+        studentId,
+        submissionId: submission._id,
+      });
+      clearSebSessionCookie(res, req);
       res.status(200).json({
         status: "success",
         message: "Exam was already submitted.",
@@ -963,6 +1003,12 @@ export const submitExam = catchAsync(async (req, res) => {
   }
 
   await stopExamSessions(studentId, examId);
+  await invalidateSebSession({
+    examId,
+    studentId,
+    submissionId: submission._id,
+  });
+  clearSebSessionCookie(res, req);
 
   res.status(200).json({
     status: "success",

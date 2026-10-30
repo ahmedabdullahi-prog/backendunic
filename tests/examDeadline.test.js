@@ -9,6 +9,9 @@ const { findOne, findOneAndUpdate, autoGradeSubmission } = vi.hoisted(() => ({
 vi.mock("../model/Submission.js", () => ({
   default: { findOne, findOneAndUpdate },
 }));
+vi.mock("../model/ExamLaunchToken.js", () => ({
+  default: { updateMany: vi.fn().mockResolvedValue({ modifiedCount: 0 }) },
+}));
 vi.mock("../services/grading.service.js", () => ({
   autoGradeSubmission,
 }));

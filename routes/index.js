@@ -31,16 +31,10 @@ import chatRoutes from "./chatRoutes.js";
 import communcitysettingroutes from "./communcitysettingroutes.js";
 import dashboardRoutes from "./dashboardRoutes.js";
 import uploadRoutes from "./uploadRoutes.js";
-import usebRoutes from "./usebRoutes.js";
 
 const apiRoutes = express.Router();
 
 console.log("API ROUTES LOADED");
-
-// ─────────────────────────────
-// USEB ROUTES (UniCore Secure Exam Browser)
-// ─────────────────────────────
-apiRoutes.use("/useb", usebRoutes);
 
 // ─────────────────────────────
 // AUTH ROUTES

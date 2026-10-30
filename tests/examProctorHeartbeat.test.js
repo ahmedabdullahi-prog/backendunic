@@ -27,7 +27,9 @@ vi.mock("../services/Examlifecycle.service.js", () => ({
   recheckGradingCompletion: vi.fn(),
 }));
 vi.mock("../model/class.js", () => ({ default: { findById: vi.fn() } }));
-vi.mock("../model/ExamLaunchToken.js", () => ({ default: { findOne: vi.fn(), create: vi.fn() } }));
+vi.mock("../model/ExamLaunchToken.js", () => ({
+  default: { findOne: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
+}));
 vi.mock("../services/examEligibility.service.js", () => ({
   assertExamCurrentlyEnterable,
   assertStudentCanAccessExam,

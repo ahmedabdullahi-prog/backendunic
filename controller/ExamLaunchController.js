@@ -4,19 +4,34 @@ import AuditLog from "../model/AuditLog.js";
 import Exam from "../model/Exam.js";
 import ExamLaunchToken from "../model/ExamLaunchToken.js";
 import Submission from "../model/Submission.js";
+import User from "../model/User.js";
 import {
   assertExamCurrentlyEnterable,
   assertStudentCanAccessExam,
 } from "../services/examEligibility.service.js";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
-import { buildSebPlist, createSebSettings, getSebConfigKey } from "../utils/Sebconfig.js";
+import {
+  buildSebPlist,
+  createSebSettings,
+  getSebQuitPassword,
+  getSebConfigKey,
+  toSebDeepLink,
+} from "../utils/Sebconfig.js";
 import { getFrontendUrl } from "../utils/getFrontendUrl.js";
+import {
+  assertSebConfigKey,
+  logSebDiagnostic,
+} from "../utils/sebCheck.js";
+import {
+  hashSebCredential,
+  setSebSessionCookie,
+} from "../utils/sebSession.js";
 
 const TOKEN_AUDIENCE = "unicores-web";
 const TOKEN_ACTION = "redeem-and-start";
 const TOKEN_TTL_MS = 60 * 1000;
-const SEB_LAUNCH_TTL_MS = 20 * 60 * 1000;
+const SEB_HANDOFF_TTL_MS = 2 * 60 * 1000;
 const TERMINAL_SUBMISSION_STATUSES = new Set([
   "submitted",
   "auto-graded",
@@ -38,6 +53,8 @@ const studentSafeExamSecurity = (security = {}) => ({
   autoSubmit: Boolean(security.autoSubmit),
   recordViolations: security.recordViolations !== false,
 });
+
+const logSebLaunch = (details) => console.warn("[SEB launch]", details);
 
 async function loadEligibleExam(examId, user, now = new Date(), allowSeb = false) {
   if (!mongoose.isValidObjectId(examId)) {
@@ -64,7 +81,7 @@ async function loadEligibleExam(examId, user, now = new Date(), allowSeb = false
   const submission = await Submission.findOne({
     examId: exam._id,
     studentId: user._id,
-  });
+  }).select("+sebLaunchTokenId +sebConfigKey");
   if (submission && TERMINAL_SUBMISSION_STATUSES.has(submission.status)) {
     throw new AppError("You have already submitted this exam.", 403);
   }
@@ -77,6 +94,18 @@ async function loadEligibleExam(examId, user, now = new Date(), allowSeb = false
   }
 
   return { exam, submission };
+}
+
+async function findRecoverableSebLaunch(submission, exam, student) {
+  if (!submission?.sebLaunchTokenId || submission.status !== "in-progress") return null;
+  return ExamLaunchToken.findOne({
+    _id: submission.sebLaunchTokenId,
+    purpose: "seb",
+    examId: exam._id,
+    studentId: student._id,
+    submissionId: submission._id,
+    usedAt: { $ne: null },
+  }).select("+sebConfigKey +sebSessionTokenHash");
 }
 
 export const downloadStudentSebConfig = catchAsync(async (req, res) => {
@@ -92,21 +121,57 @@ export const downloadStudentSebConfig = catchAsync(async (req, res) => {
     throw new AppError("Enter the exam access token to download its Safe Exam Browser configuration.", 400);
   }
 
-  const { exam } = await loadEligibleExam(req.params.examId, req.user, new Date(), true);
+  const { exam, submission } = await loadEligibleExam(req.params.examId, req.user, new Date(), true);
   if (!exam.security?.sebRequired) {
     throw new AppError("This exam does not require Safe Exam Browser.", 400);
   }
   if (req.body.token.trim().toUpperCase() !== exam.token) {
     throw new AppError("The exam access token is invalid.", 403);
   }
+  if (submission) {
+    const activeLaunch = submission.sebLaunchTokenId
+      ? await findRecoverableSebLaunch(submission, exam, req.user)
+      : null;
+    if (submission.sebLaunchTokenId && (!activeLaunch || activeLaunch.connectedAt)) {
+      logSebLaunch({
+        stage: "launch-issuance",
+        reason: "active-device-conflict",
+        examId: String(exam._id),
+        studentId: String(req.user._id),
+        attemptId: String(submission._id),
+        connected: Boolean(activeLaunch?.connectedAt),
+      });
+      throw new AppError(
+        "This exam attempt is already active in Safe Exam Browser and cannot be moved to another device.",
+        409,
+      );
+    }
+
+    logSebLaunch({
+      stage: "launch-issuance",
+      reason: activeLaunch
+        ? "recovering-unconnected-attempt"
+        : "recovering-unbound-attempt",
+      examId: String(exam._id),
+      studentId: String(req.user._id),
+      attemptId: String(submission._id),
+    });
+  }
 
   const token = crypto.randomBytes(32).toString("base64url");
-  const expiresAt = new Date(Math.max(
-    Date.now() + SEB_LAUNCH_TTL_MS,
-    new Date(exam.availableUntil).getTime() + exam.timeLimit * 60 * 1000,
-  ));
-  const startUrl = `${getFrontendUrl(req)}/exam-session/${exam._id}?sebLaunchToken=${encodeURIComponent(token)}`;
-  const settings = createSebSettings(startUrl);
+  const now = new Date();
+  const launchExpiresAt = new Date(now.getTime() + SEB_HANDOFF_TTL_MS);
+  const expiresAt = new Date(
+    new Date(exam.availableUntil).getTime() + Number(exam.timeLimit) * 60 * 1000,
+  );
+  const frontendUrl = getFrontendUrl(req);
+  const startUrl = `${frontendUrl}/exam-session/${exam._id}?sebLaunchToken=${encodeURIComponent(token)}`;
+  const quitUrl = `${frontendUrl}/exam-session/${exam._id}?sebQuit=${crypto.randomBytes(24).toString("base64url")}`;
+  const configUrl = `${frontendUrl}/api/v1/exams/student/${exam._id}/seb-config/${token}`;
+  const examKeySalt = crypto.randomBytes(32);
+  const configuredOrigins = [process.env.SERVER_URL, process.env.FRONTEND_URL];
+  const quitPassword = getSebQuitPassword();
+  const settings = createSebSettings(startUrl, examKeySalt, configuredOrigins, quitUrl, quitPassword);
   const configKey = getSebConfigKey(settings);
 
   await ExamLaunchToken.create({
@@ -117,6 +182,10 @@ export const downloadStudentSebConfig = catchAsync(async (req, res) => {
     examId: exam._id,
     studentId: req.user._id,
     sebConfigKey: configKey,
+    sebConfigSalt: examKeySalt.toString("base64"),
+    sebStartUrl: startUrl,
+    sebQuitUrl: quitUrl,
+    launchExpiresAt,
     expiresAt,
     usedAt: null,
   });
@@ -124,13 +193,72 @@ export const downloadStudentSebConfig = catchAsync(async (req, res) => {
   await AuditLog.create({
     userId: req.user._id,
     action: "seb_exam_config_issued",
-    details: { examId: String(exam._id), expiresAt },
+    details: { examId: String(exam._id), launchExpiresAt },
     performedBy: req.user._id,
   });
 
+  return res.status(201).json({
+    success: true,
+    data: {
+      launchUrl: toSebDeepLink(configUrl),
+      expiresAt: launchExpiresAt,
+    },
+  });
+});
+
+export const serveStudentSebConfig = catchAsync(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const { examId, launchToken } = req.params;
+  if (
+    !mongoose.isValidObjectId(examId) ||
+    typeof launchToken !== "string" ||
+    !/^[A-Za-z0-9_-]{43}$/.test(launchToken)
+  ) {
+    throw new AppError("The Safe Exam Browser configuration link is invalid or expired.", 410);
+  }
+
+  const now = new Date();
+  const launchRecord = await ExamLaunchToken.findOne({
+    token: hashSebCredential(launchToken),
+    purpose: "seb",
+    audience: TOKEN_AUDIENCE,
+    action: TOKEN_ACTION,
+    examId,
+    usedAt: null,
+    launchExpiresAt: { $gt: now },
+  }).select("+sebConfigKey +sebConfigSalt +sebStartUrl +sebQuitUrl");
+  if (!launchRecord) {
+    throw new AppError("This Safe Exam Browser configuration link has expired or was already used. Request a fresh launch from UniCORE.", 410);
+  }
+
+  const student = await User.findById(launchRecord.studentId);
+  const { exam } = await loadEligibleExam(examId, student, now, true);
+  if (!exam.security?.sebRequired) {
+    throw new AppError("This exam no longer requires Safe Exam Browser.", 403);
+  }
+
+  const salt = Buffer.from(launchRecord.sebConfigSalt || "", "base64");
+  const quitPassword = getSebQuitPassword();
+  const settings = createSebSettings(
+    launchRecord.sebStartUrl,
+    salt,
+    [process.env.SERVER_URL, process.env.FRONTEND_URL],
+    launchRecord.sebQuitUrl,
+    quitPassword,
+  );
+  if (!salt.length || getSebConfigKey(settings) !== launchRecord.sebConfigKey) {
+    throw new AppError("The Safe Exam Browser configuration could not be verified.", 503);
+  }
+
   res.setHeader("Content-Type", "application/x-safeexambrowser-config");
   res.setHeader("Content-Disposition", `attachment; filename="exam-${exam._id}.seb"`);
-  return res.send(buildSebPlist(startUrl, settings.examKeySalt));
+  return res.send(buildSebPlist(
+    launchRecord.sebStartUrl,
+    salt,
+    [process.env.SERVER_URL, process.env.FRONTEND_URL],
+    launchRecord.sebQuitUrl,
+    quitPassword,
+  ));
 });
 
 export const redeemSebLaunchToken = catchAsync(async (req, res) => {
@@ -148,49 +276,273 @@ export const redeemSebLaunchToken = catchAsync(async (req, res) => {
   }
 
   const now = new Date();
-  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+  const tokenHash = hashSebCredential(token);
   const issued = await ExamLaunchToken.findOne({
     token: tokenHash,
     purpose: "seb",
     audience: TOKEN_AUDIENCE,
     action: TOKEN_ACTION,
-    studentId: req.user._id,
     usedAt: null,
-    expiresAt: { $gt: now },
-  }).select("examId");
+    launchExpiresAt: { $gt: now },
+  }).select("+sebConfigKey +sebStartUrl");
   if (!issued) {
+    const tokenRecord = await ExamLaunchToken.findOne({
+      token: tokenHash,
+      purpose: "seb",
+      audience: TOKEN_AUDIENCE,
+      action: TOKEN_ACTION,
+    }).select("examId studentId submissionId usedAt launchExpiresAt");
+    const launchTokenStatus = !tokenRecord
+      ? "missing"
+      : tokenRecord.usedAt
+        ? "consumed"
+        : tokenRecord.launchExpiresAt && tokenRecord.launchExpiresAt <= now
+          ? "expired"
+          : "valid";
+    logSebDiagnostic({
+      stage: "token-validation",
+      reason: launchTokenStatus === "expired"
+        ? "EXPIRED_LAUNCH_TOKEN"
+        : "INVALID_LAUNCH_TOKEN",
+      req,
+      launchRecord: tokenRecord,
+      launchTokenStatus,
+      expectedConfigKeyCalculated: false,
+    });
     throw new AppError("Safe Exam Browser launch token is invalid, expired, or already used.", 410);
   }
 
-  const { exam } = await loadEligibleExam(issued.examId, req.user, now, true);
+  assertSebConfigKey(issued, req);
+  const student = await User.findById(issued.studentId);
+  const { exam, submission: existingSubmission } = await loadEligibleExam(
+    issued.examId,
+    student,
+    now,
+    true,
+  );
   if (!exam.security?.sebRequired) {
     throw new AppError("This exam no longer requires Safe Exam Browser.", 403);
+  }
+  let priorLaunch = null;
+  if (existingSubmission) {
+    priorLaunch = existingSubmission.sebLaunchTokenId
+      ? await findRecoverableSebLaunch(existingSubmission, exam, student)
+      : null;
+    if (
+      (existingSubmission.sebLaunchTokenId && !priorLaunch) ||
+      priorLaunch?.connectedAt
+    ) {
+      logSebLaunch({
+        stage: "attempt-binding",
+        reason: "active-device-conflict",
+        launchTokenStatus: "valid",
+        examId: String(exam._id),
+        studentId: String(student._id),
+        attemptId: String(existingSubmission._id),
+        connected: Boolean(priorLaunch?.connectedAt),
+      });
+      throw new AppError(
+        "This exam attempt is already active in Safe Exam Browser and cannot be opened on another device.",
+        409,
+      );
+    }
   }
 
   const launchRecord = await ExamLaunchToken.findOneAndUpdate(
     {
       _id: issued._id,
-      studentId: req.user._id,
       usedAt: null,
-      expiresAt: { $gt: now },
+      launchExpiresAt: { $gt: now },
     },
     { $set: { usedAt: now } },
     { returnDocument: "after", runValidators: true },
-  );
+  ).select("+sebConfigKey +sebStartUrl");
   if (!launchRecord) {
     throw new AppError("Safe Exam Browser launch token is invalid, expired, or already used.", 410);
   }
 
+  const sessionEndsAt = new Date(Math.min(
+    now.getTime() + Number(exam.timeLimit) * 60 * 1000,
+    new Date(exam.availableUntil).getTime(),
+  ));
+  const sessionToken = crypto.randomBytes(32).toString("base64url");
+  const sessionExpiresAt = new Date(existingSubmission?.sessionEndsAt || sessionEndsAt);
+  let submission;
+  if (existingSubmission) {
+    const activeLaunch = await ExamLaunchToken.findOneAndUpdate(
+      {
+        _id: launchRecord._id,
+        usedAt: { $ne: null },
+        submissionId: null,
+        sebSessionTokenHash: null,
+      },
+      {
+        $set: {
+          submissionId: existingSubmission._id,
+          sebSessionTokenHash: hashSebCredential(sessionToken),
+          expiresAt: sessionExpiresAt,
+        },
+      },
+      { returnDocument: "after", runValidators: true },
+    );
+    if (!activeLaunch) {
+      throw new AppError("The Safe Exam Browser session could not be securely bound to this attempt.", 503);
+    }
+
+    submission = await Submission.findOneAndUpdate(
+      {
+        _id: existingSubmission._id,
+        examId: exam._id,
+        studentId: student._id,
+        status: "in-progress",
+        sessionEndsAt: { $gt: now },
+        sebLaunchTokenId: priorLaunch?._id ?? null,
+        sebConfigKey: priorLaunch?.sebConfigKey ?? null,
+      },
+      {
+        $set: {
+          sebLaunchTokenId: launchRecord._id,
+          sebConfigKey: launchRecord.sebConfigKey,
+        },
+      },
+      { returnDocument: "after", runValidators: true },
+    ).select("+sebConfigKey +sebLaunchTokenId");
+    if (!submission) {
+      await ExamLaunchToken.updateOne(
+        { _id: launchRecord._id, submissionId: existingSubmission._id },
+        { $set: { submissionId: null, sebSessionTokenHash: null, expiresAt: now } },
+      );
+      logSebLaunch({
+        stage: "attempt-binding",
+        reason: "recovery-race-lost",
+        activeDeviceConflict: true,
+        examId: String(exam._id),
+        studentId: String(student._id),
+        attemptId: String(existingSubmission._id),
+      });
+      throw new AppError(
+        "This exam attempt became active on another device. Continue there or contact your exam supervisor.",
+        409,
+      );
+    }
+  } else {
+    try {
+      submission = await Submission.findOneAndUpdate(
+        { examId: exam._id, studentId: student._id },
+        {
+          $setOnInsert: {
+            examId: exam._id,
+            studentId: student._id,
+            startedAt: now,
+            sessionEndsAt,
+            status: "in-progress",
+            answers: [],
+            sebConfigKey: launchRecord.sebConfigKey,
+            sebLaunchTokenId: launchRecord._id,
+          },
+        },
+        {
+          upsert: true,
+          returnDocument: "after",
+          setDefaultsOnInsert: true,
+          runValidators: true,
+        },
+      ).select("+sebConfigKey +sebLaunchTokenId");
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      submission = await Submission.findOne({
+        examId: exam._id,
+        studentId: student._id,
+      }).select("+sebConfigKey +sebLaunchTokenId");
+    }
+  }
+
+  if (
+    !submission ||
+    submission.status !== "in-progress" ||
+    String(submission.sebLaunchTokenId || "") !== String(launchRecord._id) ||
+    String(submission.sebConfigKey || "") !== String(launchRecord.sebConfigKey)
+  ) {
+    await ExamLaunchToken.updateOne(
+    {
+      _id: launchRecord._id,
+      submissionId: submission?._id || null,
+      sebSessionTokenHash: null,
+    },
+    { $set: { sebSessionTokenHash: null, expiresAt: now } },
+    );
+    logSebLaunch({
+      stage: "attempt-binding",
+      reason: "active-device-conflict",
+      activeDeviceConflict: true,
+      examId: String(exam._id),
+      studentId: String(student._id),
+      attemptId: String(submission?._id || existingSubmission?._id || ""),
+    });
+    throw new AppError(
+      "This exam attempt is already active in Safe Exam Browser and cannot be opened on another device.",
+      409,
+    );
+  }
+
+  if (!existingSubmission) {
+    const activeLaunch = await ExamLaunchToken.findOneAndUpdate(
+      {
+        _id: launchRecord._id,
+        usedAt: { $ne: null },
+        submissionId: null,
+        sebSessionTokenHash: null,
+      },
+      {
+        $set: {
+          submissionId: submission._id,
+          sebSessionTokenHash: hashSebCredential(sessionToken),
+          expiresAt: sessionExpiresAt,
+        },
+      },
+      { returnDocument: "after", runValidators: true },
+    );
+    if (!activeLaunch) {
+      await Submission.findOneAndUpdate(
+        {
+          _id: submission._id,
+          examId: exam._id,
+          studentId: student._id,
+          status: "in-progress",
+          sebLaunchTokenId: launchRecord._id,
+        },
+        { $unset: { sebLaunchTokenId: 1, sebConfigKey: 1 } },
+        { returnDocument: "after", runValidators: true },
+      );
+      throw new AppError("The Safe Exam Browser session could not be securely bound to this attempt.", 503);
+    }
+  } else if (priorLaunch) {
+    await ExamLaunchToken.updateOne(
+      { _id: priorLaunch._id, submissionId: submission._id },
+      { $set: { sebSessionTokenHash: null, expiresAt: now } },
+    );
+  }
+
+  setSebSessionCookie(res, sessionToken, sessionExpiresAt, req);
+
   await AuditLog.create({
-    userId: req.user._id,
+    userId: student._id,
     action: "seb_exam_launch_token_redeemed",
-    details: { examId: String(exam._id), launchTokenId: String(launchRecord._id) },
-    performedBy: req.user._id,
+    details: {
+      examId: String(exam._id),
+      launchTokenId: String(launchRecord._id),
+      submissionId: String(submission._id),
+    },
+    performedBy: student._id,
   });
 
   return res.status(200).json({
     success: true,
-    data: { examId: String(exam._id) },
+    data: {
+      examId: String(exam._id),
+      submissionId: String(submission._id),
+      sessionEndsAt: submission.sessionEndsAt,
+    },
   });
 });
 

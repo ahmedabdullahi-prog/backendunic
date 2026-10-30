@@ -176,6 +176,56 @@ requires an authenticated, active student, an active class, and an exam that
 is otherwise available; exam sessions and submissions remain tied to the
 authenticated student.
 
+## Safe Exam Browser exams
+
+Teachers choose **Normal Browser** or **Safe Exam Browser (SEB)** in the exam
+environment field. Normal Browser remains the default. SEB launch uses the
+existing exam access token; the exam access token, SEB quit password, SEB
+configuration password, and administrator password are separate credentials.
+
+The student-specific launch link is short-lived and exchanged once for an
+HttpOnly, attempt-scoped cookie. The generated SEB configuration uses UniCORE's
+frontend URL as its start URL, sends the SEB Config Key on requests, and sets a
+per-launch Quit URL for the post-submission finish button. It also enables SEB's
+native Quit command with the configured `quitPassword` field. In development,
+the password defaults to `123` (or uses `SEB_QUIT_PASSWORD` from the backend
+environment). The password is not returned in frontend API JSON or stored in
+the launch-token record; it is included only in the short-lived configuration
+served to the authorized SEB launch link. The configuration is
+plain-text plist, a mode supported by SEB when access to it is protected; the
+random expiring launch URL is its access credential. Do not log, share, or
+publish these links.
+
+For local Windows testing, install the official SEB desktop application and
+allow the browser to open the `seb://` link. Use `FRONTEND_URL=http://localhost:5173`
+and the local API/proxy settings above. Production must use the deployed HTTPS
+frontend/API origins in `FRONTEND_URL` and `SERVER_URL`; the SEB session cookie
+must remain Secure under the production cookie configuration. The generated
+configuration permits the configured frontend/API origins and Cloudinary
+assets. SEB may need to be installed and its custom protocol handler registered
+on each student device. Production also requires `SEB_QUIT_PASSWORD` to be set
+to a unique value of at least 16 characters; the development value `123` is
+rejected. Configure it as a backend-only secret and never as a `VITE_*` setting.
+As with any client-side native quit password, a user with access to the
+unencrypted generated configuration can inspect its settings; use the protected,
+short-lived launch endpoint and do not distribute generated configurations
+publicly.
+
+To check the native quit setting locally, launch an SEB exam, press `Ctrl+Q`
+(or use SEB's Quit/Exit command), enter `123`, and confirm SEB closes. Repeat
+with an incorrect password and confirm SEB stays open. This test exercises SEB's
+native prompt; UniCORE does not implement a JavaScript password dialog.
+
+The backend validates the SEB Config Key for protected exam requests and binds
+the scoped cookie to the original student, exam, and active submission. The
+Config Key verifies the settings, not the identity of the executable. The
+short-lived handoff URL is necessarily a bearer credential because the SEB
+desktop session does not share the website login; a party who steals that URL
+before its first redemption could race the student. Use HTTPS in production and
+do not treat this implementation as executable attestation or protection
+against a stolen launch link. Actual Windows SEB application launch and quit
+behavior must be verified on a configured test device before production use.
+
 ## Validation commands
 
 ```sh

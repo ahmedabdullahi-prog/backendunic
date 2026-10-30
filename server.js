@@ -33,8 +33,10 @@ import { DateTime } from "luxon";
 import { createCorsOptions, resolveAllowedOrigins } from "./utils/corsConfig.js";
 
 import { livenessHandler, readinessHandler } from "./routes/healthRoutes.js";
+import { SEB_DIAGNOSTIC_BUILD_ID } from "./utils/sebCheck.js";
 
 const app = express();
+console.info("[SEB diagnostic build]", { buildId: SEB_DIAGNOSTIC_BUILD_ID });
 const isProductionDeployment =
   process.env.NODE_ENV === "production" ||
   process.env.RENDER === "true" ||

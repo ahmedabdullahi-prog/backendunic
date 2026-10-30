@@ -2,10 +2,12 @@
 import express from "express";
 import { protect } from "../middleware/AuthMiddleware.js";
 import { protectTeacher } from "../middleware/ProtectTeacher.js";
+import { protectStudentExam } from "../middleware/StudentExamSessionMiddleware.js";
 import gradingRoutes from "./gradingRoutes.js";
 import {
   createBrowserExamLaunchToken,
   downloadStudentSebConfig,
+  serveStudentSebConfig,
   redeemSebLaunchToken,
   redeemBrowserExamLaunchToken,
 } from "../controller/ExamLaunchController.js";
@@ -80,9 +82,12 @@ router.post(
   examLaunchTokenIssueUserLimiter,
   downloadStudentSebConfig,
 );
+router.get(
+  "/student/:examId/seb-config/:launchToken",
+  serveStudentSebConfig,
+);
 router.post(
   "/student/seb-launch-token/redeem",
-  protect,
   examLaunchTokenRedeemLimiter,
   redeemSebLaunchToken,
 );
@@ -100,20 +105,20 @@ router.post(
   examLaunchTokenIssueUserLimiter,
   createBrowserExamLaunchToken,
 );
-router.get("/student/:examId/start", protect, startExamSession);
+router.get("/student/:examId/start", protectStudentExam, startExamSession);
 router.post(
   "/student/:examId/questions/:questionId/run",
-  protect,
+  protectStudentExam,
   examCodeRunLimiter,
   runStudentExamCode,
 );
-router.get("/student/:examId/session-status", protect, getExamSessionStatus);
-router.post("/student/:examId/submit", protect, submitExam);
-router.post("/student/:examId/log-cheating", protect, logCheating);
-router.post("/student/:examId/autosave", protect, autosaveExam);
+router.get("/student/:examId/session-status", protectStudentExam, getExamSessionStatus);
+router.post("/student/:examId/submit", protectStudentExam, submitExam);
+router.post("/student/:examId/log-cheating", protectStudentExam, logCheating);
+router.post("/student/:examId/autosave", protectStudentExam, autosaveExam);
 router.post(
   "/student/:examId/proctor-heartbeat",
-  protect,
+  protectStudentExam,
   examProctorHeartbeatLimiter,
   proctorHeartbeat,
 );

@@ -1,6 +1,7 @@
 import Submission from "../model/Submission.js";
 import { autoGradeSubmission } from "./grading.service.js";
 import { AppError } from "../utils/AppError.js";
+import { invalidateSebSession } from "../utils/sebSession.js";
 
 export async function finalizeExpiredSubmission({
   exam,
@@ -53,7 +54,10 @@ export async function finalizeExpiredSubmission({
       { $set: update },
       { returnDocument: "after", runValidators: true },
     );
-    if (finalized) return finalized;
+    if (finalized) {
+      await invalidateSebSession({ examId, studentId, submissionId });
+      return finalized;
+    }
   }
 
   throw new AppError("Exam expiry is being finalized. Please retry.", 409);

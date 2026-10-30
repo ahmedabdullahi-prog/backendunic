@@ -1,4 +1,29 @@
 import crypto from "node:crypto";
+import { AppError } from "./AppError.js";
+
+const isProductionEnvironment = (env) =>
+  env.NODE_ENV === "production" ||
+  env.RENDER === "true" ||
+  env.VERCEL === "1" ||
+  Boolean(env.WEBSITE_SITE_NAME || env.WEBSITE_INSTANCE_ID);
+
+export function getSebQuitPassword(env = process.env) {
+  const configuredPassword = env.SEB_QUIT_PASSWORD?.trim();
+  if (isProductionEnvironment(env)) {
+    if (
+      !configuredPassword ||
+      configuredPassword === "123" ||
+      configuredPassword.length < 16
+    ) {
+      throw new AppError(
+        "SEB_QUIT_PASSWORD must be configured with a unique value of at least 16 characters in production.",
+        503,
+      );
+    }
+    return configuredPassword;
+  }
+  return configuredPassword || "123";
+}
 
 const escapeXml = (value) =>
   String(value)
@@ -26,13 +51,43 @@ function serializeSebJson(settings) {
   return JSON.stringify(sortSettings(hashedSettings));
 }
 
-export function createSebSettings(startUrl, examKeySalt = crypto.randomBytes(24)) {
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function getAllowedOrigins(startUrl, configuredOrigins) {
+  const origins = new Set([new URL(startUrl).origin]);
+  configuredOrigins.forEach((value) => {
+    if (typeof value !== "string" || !value.trim()) return;
+    try {
+      origins.add(new URL(value).origin);
+    } catch {
+      throw new Error(`Invalid SEB allowed origin: ${value}`);
+    }
+  });
+  origins.add("https://res.cloudinary.com");
+
+  return [...origins].map((origin) => ({
+    action: 1,
+    active: true,
+    expression: `^${escapeRegex(origin)}(?:/|$)`,
+    regex: true,
+  }));
+}
+
+export function createSebSettings(
+  startUrl,
+  examKeySalt = crypto.randomBytes(24),
+  configuredOrigins = [],
+  quitUrl = "",
+  quitPassword = "",
+) {
   const salt = Buffer.isBuffer(examKeySalt)
     ? examKeySalt
     : Buffer.from(String(examKeySalt), "utf8");
 
-  return {
-    allowQuit: false,
+  const settings = {
+    allowQuit: Boolean(quitPassword),
     allowSpellCheck: false,
     allowSwitchToApplications: false,
     browserWindowAllowReload: false,
@@ -49,11 +104,18 @@ export function createSebSettings(startUrl, examKeySalt = crypto.randomBytes(24)
     originatorVersion: "SEB 3.10",
     sebConfigPurpose: 0,
     sendBrowserExamKey: true,
-    sendConfigKey: true,
     showTaskBar: false,
     startURL: startUrl,
     URLFilterEnable: true,
+    URLFilterRules: getAllowedOrigins(startUrl, configuredOrigins),
   };
+
+  if (quitUrl) {
+    settings.quitURL = quitUrl;
+    settings.quitURLConfirm = false;
+  }
+  if (quitPassword) settings.quitPassword = quitPassword;
+  return settings;
 }
 
 export function getSebConfigKey(settings) {
@@ -68,11 +130,19 @@ function plistValue(value) {
   if (typeof value === "number" && Number.isInteger(value)) return `<integer>${value}</integer>`;
   if (typeof value === "number") return `<real>${value}</real>`;
   if (Buffer.isBuffer(value)) return `<data>${value.toString("base64")}</data>`;
+  if (Array.isArray(value)) {
+    return `<array>${value.map(plistValue).join("")}</array>`;
+  }
+  if (value && typeof value === "object") {
+    return `<dict>${Object.entries(value)
+      .map(([key, item]) => `<key>${escapeXml(key)}</key>${plistValue(item)}`)
+      .join("")}</dict>`;
+  }
   return `<string>${escapeXml(value)}</string>`;
 }
 
-export function buildSebPlist(startUrl, examKeySalt) {
-  const settings = createSebSettings(startUrl, examKeySalt);
+export function buildSebPlist(startUrl, examKeySalt, configuredOrigins, quitUrl, quitPassword) {
+  const settings = createSebSettings(startUrl, examKeySalt, configuredOrigins, quitUrl, quitPassword);
   const entries = Object.entries(settings)
     .map(([key, value]) => `  <key>${escapeXml(key)}</key>${plistValue(value)}`)
     .join("\n");

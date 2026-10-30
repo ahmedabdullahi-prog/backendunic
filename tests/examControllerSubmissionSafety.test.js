@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../model/Exam.js", () => ({
   default: { findById: mocks.examFindById },
 }));
-vi.mock("../model/ExamLaunchToken.js", () => ({ default: {} }));
+vi.mock("../model/ExamLaunchToken.js", () => ({ default: { updateMany: vi.fn() } }));
 vi.mock("../model/Submission.js", () => ({
   default: {
     findOne: mocks.submissionFindOne,
@@ -52,6 +52,7 @@ function response() {
   return {
     status: vi.fn().mockReturnThis(),
     json: vi.fn().mockReturnThis(),
+    clearCookie: vi.fn().mockReturnThis(),
   };
 }
 

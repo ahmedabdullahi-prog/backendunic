@@ -85,4 +85,11 @@ describe("resolveAllowedOrigins", () => {
 
     expect(options.allowedHeaders).toContain("Idempotency-Key");
   });
+
+  it("allows the SEB request hash header observed in Windows SEB preflight", () => {
+    const options = createCorsOptions({ NODE_ENV: "development" });
+
+    expect(options.allowedHeaders).toContain("X-SafeExamBrowser-RequestHash");
+    expect(options.allowedHeaders).toContain("X-SafeExamBrowser-ConfigKeyHash");
+  });
 });

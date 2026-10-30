@@ -39,6 +39,7 @@ vi.mock("../model/ExamLaunchToken.js", () => ({
     findOne: launchTokenFindOne,
     findOneAndUpdate: launchTokenFindOneAndUpdate,
     create: vi.fn(),
+    updateMany: vi.fn(),
   },
 }));
 vi.mock("../services/examEligibility.service.js", () => ({
@@ -186,14 +187,26 @@ describe("browser exam session creation", () => {
     );
     expect(submissionFindOneAndUpdate).toHaveBeenNthCalledWith(
       2,
-      { _id: "submission-1", examId, studentId, status: "in-progress" },
+      {
+        _id: "submission-1",
+        examId,
+        studentId,
+        status: "in-progress",
+        sebLaunchTokenId: { $in: [null, sebLaunch._id] },
+      },
       { $set: { sebConfigKey: sebLaunch.sebConfigKey, sebLaunchTokenId: sebLaunch._id } },
       expect.any(Object),
     );
     expect(launchTokenFindOneAndUpdate).toHaveBeenCalledWith(
-      { _id: sebLaunch._id, examId, studentId, usedAt: { $ne: null } },
-      { $set: { submissionId: "submission-1" } },
-      expect.any(Object),
+      {
+        _id: sebLaunch._id,
+        examId,
+        studentId,
+        usedAt: { $ne: null },
+        $or: [{ submissionId: null }, { submissionId: "submission-1" }],
+      },
+      { $set: { submissionId: "submission-1", connectedAt: expect.any(Date) } },
+      { returnDocument: "after", runValidators: true },
     );
     activeExam.security.sebRequired = false;
   });
