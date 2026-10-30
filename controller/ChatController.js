@@ -14,11 +14,12 @@ import {
   uploadBufferToCloudinary,
 } from "../utils/cloudinaryFiles.js";
 
-const USER_POPULATE = "name photo role department universityId studentId isUniversityVerified universityVerified";
+const USER_POPULATE = "name fullName displayName username photo avatar role department universityId studentId isUniversityVerified universityVerified";
 const isObjectId = (value) => typeof value === "string" && /^[a-f\d]{24}$/iu.test(value);
 const isValidIdempotencyKey = (value) =>
   typeof value === "string" && value.length > 0 && value.length <= 128 && /^[\w.:-]+$/u.test(value);
-const privateKeyFor = (first, second) => [String(first), String(second)].sort().join(":");
+const privateKeyFor = (first, second) =>
+  [String(first).toLowerCase(), String(second).toLowerCase()].sort().join(":");
 const isParticipant = (conversation, userId) =>
   conversation.participants.some((participant) => String(participant.user) === String(userId));
 
@@ -80,8 +81,8 @@ const formatConversation = async (conversation, currentUserId) => {
       (participant) => String(participant.user?._id) !== String(currentUserId)
     )?.user;
     if (!otherUser) return null;
-    displayName = otherUser.name ?? "Chat";
-    displayPhoto = otherUser.photo ?? null;
+    displayName = otherUser.name ?? otherUser.displayName ?? otherUser.fullName ?? "Chat";
+    displayPhoto = otherUser.photo ?? otherUser.avatar ?? null;
   }
   const currentParticipant = populated.participants?.find(
     (participant) => String(participant.user?._id ?? participant.user) === String(currentUserId)
@@ -117,9 +118,8 @@ export const listConversations = async (req, res) => {
 
 export const searchChatUsers = async (req, res) => {
   try {
-    const query = typeof req.query.q === "string"
-      ? req.query.q.trim().replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
-      : "";
+    const rawQuery = typeof req.query.q === "string" ? req.query.q.trim().replace(/^@/u, "") : "";
+    const query = rawQuery.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
     if (query.length < 2) {
       return res.status(400).json({ success: false, message: "Enter at least 2 characters to search" });
     }
@@ -131,24 +131,37 @@ export const searchChatUsers = async (req, res) => {
       deletedAt: { $exists: false },
       $or: [
         { name: { $regex: query, $options: "i" } },
+        { fullName: { $regex: query, $options: "i" } },
         { displayName: { $regex: query, $options: "i" } },
+        { username: { $regex: query, $options: "i" } },
         { department: { $regex: query, $options: "i" } },
       ],
     })
-      .select("name displayName photo role department privacyPrefs")
+      .select("name fullName displayName username photo avatar role department privacyPrefs")
       .limit(20)
       .lean();
 
+    const privateKeys = users.map((candidate) => privateKeyFor(req.user._id, candidate._id));
+    const existingConversations = privateKeys.length
+      ? await Conversation.find({ type: "private", privateKey: { $in: privateKeys } })
+        .select("privateKey")
+        .lean()
+      : [];
+    const existingPrivateKeys = new Set(existingConversations.map(({ privateKey }) => privateKey));
     const onlineUsers = new Set(getOnlineUsersList().map(String));
     const results = await Promise.all(users.map(async (candidate) => ({
       _id: candidate._id,
       name: candidate.name,
+      fullName: candidate.fullName || candidate.name,
       displayName: candidate.displayName || candidate.name,
-      photo: candidate.photo,
+      username: candidate.username || null,
+      photo: candidate.photo ?? candidate.avatar ?? null,
       role: candidate.role,
       department: candidate.department || null,
       isOnline: candidate.privacyPrefs?.showOnlineStatus !== false && onlineUsers.has(String(candidate._id)),
-      canMessage: await mayStartPrivateChat(candidate, req.user._id),
+      hasConversation: existingPrivateKeys.has(privateKeyFor(req.user._id, candidate._id)),
+      canMessage: existingPrivateKeys.has(privateKeyFor(req.user._id, candidate._id))
+        || await mayStartPrivateChat(candidate, req.user._id),
     })));
     res.json({ success: true, users: results });
   } catch (err) {
@@ -163,7 +176,7 @@ export const getOrCreatePrivate = async (req, res) => {
     if (!isObjectId(recipientId)) {
       return res.status(400).json({ success: false, message: "Invalid user ID" });
     }
-    if (recipientId === String(req.user._id)) {
+    if (recipientId.toLowerCase() === String(req.user._id).toLowerCase()) {
       return res.status(400).json({ success: false, message: "Cannot chat with yourself" });
     }
 

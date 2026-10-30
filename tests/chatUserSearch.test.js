@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   userFind: vi.fn(),
+  conversationFind: vi.fn(),
   groupExists: vi.fn(),
   semesterGroupExists: vi.fn(),
   onlineUsers: vi.fn(),
@@ -19,7 +20,7 @@ vi.mock("../model/SemesterGroup.js", () => ({
 vi.mock("../services/OnlineUser.js", () => ({
   getOnlineUsersList: mocks.onlineUsers,
 }));
-vi.mock("../model/Conversation.js", () => ({ default: {} }));
+vi.mock("../model/Conversation.js", () => ({ default: { find: mocks.conversationFind } }));
 vi.mock("../model/ChatMessage.js", () => ({ default: {} }));
 vi.mock("../socket/socketEmitter.js", () => ({ socketEmitter: {} }));
 vi.mock("../services/communityHelpers.js", () => ({ enrichAuthor: vi.fn() }));
@@ -51,6 +52,10 @@ describe("private chat user search", () => {
     mocks.onlineUsers.mockReturnValue([OTHER_USER]);
     mocks.groupExists.mockResolvedValue(false);
     mocks.semesterGroupExists.mockResolvedValue(false);
+    mocks.conversationFind.mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([]),
+    });
     mocks.userFind.mockReturnValue({
       select: vi.fn().mockReturnThis(),
       limit: vi.fn().mockReturnThis(),
@@ -63,6 +68,19 @@ describe("private chat user search", () => {
     await searchChatUsers({ query: { q: "a" }, user: { _id: CURRENT_USER } }, response);
     expect(response.statusCode).toBe(400);
     expect(mocks.userFind).not.toHaveBeenCalled();
+  });
+
+  it("supports usernames entered with an @ prefix", async () => {
+    const response = makeResponse();
+
+    await searchChatUsers({
+      query: { q: "@ari" },
+      user: { _id: CURRENT_USER, universityId: "UNI-1" },
+    }, response);
+
+    expect(mocks.userFind.mock.calls[0][0].$or).toContainEqual({
+      username: { $regex: "ari", $options: "i" },
+    });
   });
 
   it("escapes regex input and only searches permitted same-university profile fields", async () => {
@@ -80,11 +98,13 @@ describe("private chat user search", () => {
     });
     expect(query.$or).toEqual([
       { name: { $regex: "A\\.\\*", $options: "i" } },
+      { fullName: { $regex: "A\\.\\*", $options: "i" } },
       { displayName: { $regex: "A\\.\\*", $options: "i" } },
+      { username: { $regex: "A\\.\\*", $options: "i" } },
       { department: { $regex: "A\\.\\*", $options: "i" } },
     ]);
     expect(mocks.userFind.mock.results[0].value.select).toHaveBeenCalledWith(
-      "name displayName photo role department privacyPrefs"
+      "name fullName displayName username photo avatar role department privacyPrefs"
     );
     expect(response.body.users).toEqual([]);
   });
@@ -96,8 +116,11 @@ describe("private chat user search", () => {
       lean: vi.fn().mockResolvedValue([{
         _id: OTHER_USER,
         name: "Ari",
+        fullName: "Ari Alin",
         displayName: "Ari A.",
-        photo: "avatar.png",
+        username: "ari",
+        photo: null,
+        avatar: "avatar.png",
         email: "private@example.test",
         phone: "555-0100",
         role: "student",
@@ -114,11 +137,14 @@ describe("private chat user search", () => {
     expect(response.body.users).toEqual([{
       _id: OTHER_USER,
       name: "Ari",
+      fullName: "Ari Alin",
       displayName: "Ari A.",
+      username: "ari",
       photo: "avatar.png",
       role: "student",
       department: "Computing",
       isOnline: false,
+      hasConversation: false,
       canMessage: false,
     }]);
     expect(JSON.stringify(response.body)).not.toContain("private@example.test");
@@ -146,6 +172,34 @@ describe("private chat user search", () => {
     expect(response.body.users[0].canMessage).toBe(true);
     expect(mocks.groupExists).toHaveBeenCalledWith({
       "members.user": { $all: [CURRENT_USER, OTHER_USER] },
+    });
+  });
+
+  it("keeps an existing private conversation available even when new-message privacy is closed", async () => {
+    mocks.userFind.mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([{
+        _id: OTHER_USER,
+        name: "Ari",
+        privacyPrefs: { allowMessagesFrom: "nobody" },
+      }]),
+    });
+    const key = [CURRENT_USER, OTHER_USER].sort().join(":");
+    mocks.conversationFind.mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([{ privateKey: key }]),
+    });
+    const response = makeResponse();
+
+    await searchChatUsers({
+      query: { q: "Ari" },
+      user: { _id: CURRENT_USER, universityId: "UNI-1" },
+    }, response);
+
+    expect(response.body.users[0]).toMatchObject({
+      hasConversation: true,
+      canMessage: true,
     });
   });
 });

@@ -93,6 +93,7 @@ const userSchema = new mongoose.Schema(
     // ── Community profile fields (NEW — previously missing, which is why
     // bio/skills/displayName never actually persisted) ──────────────────
     displayName: { type: String, default: null, trim: true, maxlength: 60 },
+    username: { type: String, default: null, trim: true, lowercase: true, maxlength: 40 },
     phone: { type: String, default: null, trim: true },
     department: { type: String, default: null, trim: true },
     bio: { type: String, default: "", maxlength: 280 },
