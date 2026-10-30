@@ -64,8 +64,8 @@ describe("canonical chat university affiliation", () => {
         { _id: secondId, role: secondRole, universityId: `ID-${secondId}`, isUniversityVerified: true },
       ],
       registries: [
-        registryFor(firstId, `ID-${firstId}`),
-        registryFor(secondId, `ID-${secondId}`),
+        registryFor(firstId, `ID-${firstId}`, "UNISO", { role: firstRole }),
+        registryFor(secondId, `ID-${secondId}`, "UNISO", { role: secondRole }),
       ],
     });
 
@@ -108,6 +108,26 @@ describe("canonical chat university affiliation", () => {
       .resolves.toEqual(new Map([[STUDENT_ID, "UNISO"]]));
   });
 
+  it("allows authorized university staff with a claimed registry affiliation", async () => {
+    configureRecords({
+      users: [{ _id: STAFF_ID, role: "admin", registryId: "teacher-record-1" }],
+      teachers: [{
+        _id: "teacher-record-1",
+        userId: STAFF_ID,
+        registryId: "registry-staff",
+      }],
+      registries: [{
+        _id: "registry-staff",
+        universityId: "STAFF-001",
+        status: "active",
+        isClaimed: true,
+        claimedBy: STAFF_ID,
+      }],
+    });
+
+    await expect(hasSameUniversityUsers([STAFF_ID])).resolves.toBe(true);
+  });
+
   it("denies users with missing IDs and no verified registry relationship", async () => {
     configureRecords({
       users: [
@@ -133,6 +153,18 @@ describe("canonical chat university affiliation", () => {
     });
 
     await expect(hasSameUniversityUsers([STUDENT_ID, OTHER_STUDENT_ID])).resolves.toBe(false);
+  });
+
+  it("does not grant administrators an affiliation without a verified registry link", async () => {
+    configureRecords({
+      users: [{ _id: STAFF_ID, role: "admin", universityId: "STAFF-001" }],
+      registries: [registryFor(STAFF_ID, "STAFF-001", "UNISO", {
+        isClaimed: false,
+        claimedBy: null,
+      })],
+    });
+
+    await expect(hasSameUniversityUsers([STAFF_ID])).resolves.toBe(false);
   });
 
   it("denies inactive, unclaimed records and registry links owned by another user", async () => {

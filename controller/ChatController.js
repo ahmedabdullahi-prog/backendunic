@@ -23,6 +23,14 @@ const privateKeyFor = (first, second) =>
   [String(first).toLowerCase(), String(second).toLowerCase()].sort().join(":");
 const isParticipant = (conversation, userId) =>
   conversation.participants.some((participant) => String(participant.user) === String(userId));
+const isPrivateConversationBetween = (conversation, firstUserId, secondUserId) => {
+  if (conversation?.type !== "private" || conversation.participants?.length !== 2) return false;
+  const participantIds = new Set(conversation.participants.map((participant) =>
+    String(participant.user).toLowerCase()
+  ));
+  return participantIds.has(String(firstUserId).toLowerCase())
+    && participantIds.has(String(secondUserId).toLowerCase());
+};
 
 const hasSameUniversityParticipants = (conversation) =>
   hasSameUniversityUsers((conversation.participants ?? []).map((participant) => participant.user));
@@ -217,12 +225,6 @@ export const getOrCreatePrivate = async (req, res) => {
     if (!(await hasSameUniversityParticipants({ participants }))) {
       return res.status(403).json({ success: false, message: "Chats are limited to your university" });
     }
-    if (!conversation && !(await mayStartPrivateChat(recipient, req.user._id))) {
-      return res.status(403).json({
-        success: false,
-        message: "You can only message people in your groups, and this user may have disabled new messages.",
-      });
-    }
     if (!conversation) {
       conversation = await Conversation.findOne({
         type: "private",
@@ -239,6 +241,12 @@ export const getOrCreatePrivate = async (req, res) => {
         }
       }
     }
+    if (!conversation && !(await mayStartPrivateChat(recipient, req.user._id))) {
+      return res.status(403).json({
+        success: false,
+        message: "You can only message people in your groups, and this user may have disabled new messages.",
+      });
+    }
     if (!conversation) {
       try {
         conversation = await Conversation.create({
@@ -253,7 +261,8 @@ export const getOrCreatePrivate = async (req, res) => {
         conversation = await Conversation.findOne({ privateKey: key });
       }
     }
-    if (!conversation || !isParticipant(conversation, req.user._id)
+    if (!isPrivateConversationBetween(conversation, req.user._id, recipientId)
+      || !isParticipant(conversation, req.user._id)
       || !(await hasSameUniversityParticipants(conversation))) {
       return res.status(403).json({ success: false, message: "Chats are limited to your university" });
     }

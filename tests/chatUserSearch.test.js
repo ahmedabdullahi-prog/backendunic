@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   groupExists: vi.fn(),
   semesterGroupExists: vi.fn(),
   onlineUsers: vi.fn(),
+  resolveAffiliations: vi.fn(),
 }));
 
 vi.mock("../model/User.js", () => ({
@@ -22,9 +23,7 @@ vi.mock("../services/OnlineUser.js", () => ({
 }));
 vi.mock("../services/chatUniversity.js", () => ({
   hasSameUniversityUsers: vi.fn().mockResolvedValue(true),
-  resolveCanonicalUniversityIds: vi.fn(async (userIds) =>
-    new Map(userIds.map((userId) => [String(userId), "UNISO"]))
-  ),
+  resolveCanonicalUniversityIds: mocks.resolveAffiliations,
 }));
 vi.mock("../model/Conversation.js", () => ({ default: { find: mocks.conversationFind } }));
 vi.mock("../model/ChatMessage.js", () => ({ default: {} }));
@@ -58,6 +57,9 @@ describe("private chat user search", () => {
     mocks.onlineUsers.mockReturnValue([OTHER_USER]);
     mocks.groupExists.mockResolvedValue(false);
     mocks.semesterGroupExists.mockResolvedValue(false);
+    mocks.resolveAffiliations.mockImplementation(async (userIds) =>
+      new Map(userIds.map((userId) => [String(userId), "UNISO"]))
+    );
     mocks.conversationFind.mockReturnValue({
       select: vi.fn().mockReturnThis(),
       lean: vi.fn().mockResolvedValue([]),
@@ -87,6 +89,31 @@ describe("private chat user search", () => {
     expect(mocks.userFind.mock.calls[0][0].$or).toContainEqual({
       username: { $regex: "ari", $options: "i" },
     });
+  });
+
+  it("does not return users whose canonical institution differs from the requester", async () => {
+    mocks.userFind.mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([{
+        _id: OTHER_USER,
+        name: "Ari",
+        privacyPrefs: { allowMessagesFrom: "groups" },
+      }]),
+    });
+    mocks.resolveAffiliations.mockResolvedValue(new Map([
+      [CURRENT_USER, "UNISO"],
+      [OTHER_USER, "OTHER-UNIVERSITY"],
+    ]));
+    const response = makeResponse();
+
+    await searchChatUsers({
+      query: { q: "Ari" },
+      user: { _id: CURRENT_USER, universityId: "STUDENT-01" },
+    }, response);
+
+    expect(response.body.users).toEqual([]);
+    expect(mocks.groupExists).not.toHaveBeenCalled();
   });
 
   it("escapes regex input and only searches permitted same-university profile fields", async () => {

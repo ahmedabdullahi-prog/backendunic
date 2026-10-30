@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   groupExists: vi.fn(),
   semesterGroupExists: vi.fn(),
   onlineUsers: vi.fn(),
+  sameUniversity: vi.fn(),
 }));
 
 vi.mock("../model/User.js", () => ({
@@ -24,7 +25,7 @@ vi.mock("../model/Conversation.js", () => ({
 vi.mock("../model/Group.js", () => ({ default: { exists: mocks.groupExists } }));
 vi.mock("../model/SemesterGroup.js", () => ({ default: { exists: mocks.semesterGroupExists } }));
 vi.mock("../services/chatUniversity.js", () => ({
-  hasSameUniversityUsers: vi.fn().mockResolvedValue(true),
+  hasSameUniversityUsers: mocks.sameUniversity,
   resolveCanonicalUniversityIds: vi.fn(),
 }));
 vi.mock("../services/OnlineUser.js", () => ({ getOnlineUsersList: mocks.onlineUsers }));
@@ -42,6 +43,7 @@ vi.mock("../utils/cloudinaryFiles.js", () => ({
 const { getOrCreatePrivate } = await import("../controller/ChatController.js");
 const CURRENT_USER = "507f191e810c19729de860ea";
 const OTHER_USER = "507f1f77bcf86cd799439012";
+const OTHER_PARTICIPANT = "507f1f77bcf86cd799439013";
 const CONVERSATION_ID = "507f1f77bcf86cd799439099";
 const PRIVATE_KEY = [CURRENT_USER, OTHER_USER].sort().join(":");
 
@@ -122,6 +124,7 @@ describe("private conversation creation", () => {
     mocks.groupExists.mockResolvedValue(false);
     mocks.semesterGroupExists.mockResolvedValue(false);
     mocks.onlineUsers.mockReturnValue([]);
+    mocks.sameUniversity.mockResolvedValue(true);
   });
 
   it("reuses an existing conversation even if the recipient has closed new-message requests", async () => {
@@ -138,12 +141,47 @@ describe("private conversation creation", () => {
     expect(mocks.conversationCreate).not.toHaveBeenCalled();
   });
 
+  it("finds and preserves a legacy conversation without a private key", async () => {
+    configureUsers({ allowMessagesFrom: "nobody" });
+    const legacyConversation = {
+      ...existingConversation,
+      privateKey: null,
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    mocks.conversationFindOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(legacyConversation);
+    const response = makeResponse();
+
+    await getOrCreatePrivate(makeRequest(), response);
+
+    expect(legacyConversation.privateKey).toBe(PRIVATE_KEY);
+    expect(legacyConversation.save).toHaveBeenCalledOnce();
+    expect(mocks.conversationCreate).not.toHaveBeenCalled();
+    expect(response.body).toMatchObject({
+      success: true,
+      conversation: { _id: CONVERSATION_ID },
+    });
+  });
+
   it("does not create a new conversation against the recipient's group-only privacy setting", async () => {
     const response = makeResponse();
 
     await getOrCreatePrivate(makeRequest(), response);
 
     expect(response.statusCode).toBe(403);
+    expect(mocks.conversationCreate).not.toHaveBeenCalled();
+  });
+
+  it("denies users whose verified records resolve to different institutions", async () => {
+    mocks.sameUniversity.mockResolvedValue(false);
+    const response = makeResponse();
+
+    await getOrCreatePrivate(makeRequest(), response);
+
+    expect(response.statusCode).toBe(403);
+    expect(response.body.message).toBe("Chats are limited to your university");
+    expect(mocks.sameUniversity).toHaveBeenCalledWith([CURRENT_USER, OTHER_USER]);
     expect(mocks.conversationCreate).not.toHaveBeenCalled();
   });
 
@@ -169,6 +207,7 @@ describe("private conversation creation", () => {
     mocks.groupExists.mockResolvedValue(true);
     mocks.conversationFindOne
       .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(existingConversation);
     mocks.conversationCreate.mockRejectedValue({ code: 11000 });
     const response = makeResponse();
@@ -192,5 +231,18 @@ describe("private conversation creation", () => {
 
     expect(response.statusCode).toBe(400);
     expect(mocks.conversationCreate).not.toHaveBeenCalled();
+  });
+
+  it("does not return a conversation whose key points at different participants", async () => {
+    mocks.conversationFindOne.mockResolvedValue({
+      ...existingConversation,
+      participants: [{ user: CURRENT_USER }, { user: OTHER_PARTICIPANT }],
+    });
+    const response = makeResponse();
+
+    await getOrCreatePrivate(makeRequest(), response);
+
+    expect(response.statusCode).toBe(403);
+    expect(response.body.message).toBe("Chats are limited to your university");
   });
 });

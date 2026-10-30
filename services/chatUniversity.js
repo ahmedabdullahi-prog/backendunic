@@ -62,6 +62,8 @@ export const resolveCanonicalUniversityIds = async (inputUserIds) => {
     if (!ACTIVE_REGISTRY_STATUSES.has(String(registry.status ?? "active").toLowerCase())) continue;
 
     const registryOwnerId = idString(registry.claimedBy);
+    // Historical Registry rows all belong to Uni Somalia; their universityId is a
+    // per-person student/teacher number, not a shared institution identifier.
     const institutionId = String(
       registry.institutionId || UNIVERSITY_OF_SOMALIA_ID
     ).trim().toUpperCase();
