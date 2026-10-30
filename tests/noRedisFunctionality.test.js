@@ -111,6 +111,7 @@ describe('No-Redis Direct Data Flow', () => {
         role: 'student',
         department: 'CS',
         isClaimed: false,
+        status: 'active',
       };
       registryRepository.findByUniversityId.mockResolvedValue(mockRecord);
 

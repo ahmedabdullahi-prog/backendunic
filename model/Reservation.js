@@ -87,6 +87,7 @@ ReservationSchema.index(
 );
 
 ReservationSchema.index({ seat: 1, startTime: 1 });
+ReservationSchema.index({ createdAt: -1, status: 1 });
 
 const Reservation = mongoose.model("Reservation", ReservationSchema);
 export default Reservation;

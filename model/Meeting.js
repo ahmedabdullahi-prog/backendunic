@@ -49,6 +49,7 @@ const MeetingSchema = new mongoose.Schema(
 );
 
 MeetingSchema.index({ isActive: 1, createdAt: -1 });
+MeetingSchema.index({ createdAt: -1 });
 MeetingSchema.index({ hostId: 1 });
 MeetingSchema.index({ semesterTag: 1 });
 

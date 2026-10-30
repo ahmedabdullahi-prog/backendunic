@@ -31,6 +31,7 @@ import chatRoutes from "./chatRoutes.js";
 import communcitysettingroutes from "./communcitysettingroutes.js";
 import dashboardRoutes from "./dashboardRoutes.js";
 import uploadRoutes from "./uploadRoutes.js";
+import libraryRoutes from "./libraryRoutes.js";
 
 const apiRoutes = express.Router();
 
@@ -71,6 +72,7 @@ apiRoutes.use("/debug/notifications", notificationDebugRoutes);
 // Admin ROUTES
 // ─────────────────────────────
 apiRoutes.use("/admin", adminRoutes);
+apiRoutes.use("/library", libraryRoutes);
 
 // ─────────────────────────────
 // Teacher ROUTES

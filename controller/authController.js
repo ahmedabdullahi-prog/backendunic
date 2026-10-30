@@ -72,11 +72,14 @@ export const googleAuthCredential = catchAsync(async (req, res) => {
 
 // ─── Logout ───────────────────────────────────────────────────────────────────
 export const logout = catchAsync(async (req, res) => {
-  const refreshToken = req.cookies.refreshToken;
-  if (refreshToken) {
-    await authService.logout(req.user?.id, refreshToken);
+  try {
+    const refreshToken = req.cookies.refreshToken;
+    if (refreshToken) {
+      await authService.logout(req.user?.id, refreshToken);
+    }
+  } finally {
+    clearAuthCookies(res, req);
   }
-  clearAuthCookies(res, req);
   return res.status(200).json(
     formatResponse(true, "Logged out successfully.")
   );
@@ -150,7 +153,20 @@ export const updatePassword = catchAsync(async (req, res) => {
 export const checkUniversityId = catchAsync(async (req, res) => {
   const result = await registryService.checkUniversityId(req.body.universityId);
   return res.status(200).json(
-    formatResponse(true, "University ID is valid and available for claiming.", result)
+    formatResponse(
+      true,
+      result.accountType === "librarian"
+        ? "Librarian ID found. Sign in to continue."
+        : "University ID is valid and available for claiming.",
+      result
+    )
+  );
+});
+
+export const checkLibrarianId = catchAsync(async (req, res) => {
+  const result = await registryService.checkLibrarianId(req.body.universityId);
+  return res.status(200).json(
+    formatResponse(true, "Librarian ID found. Enter the librarian password to sign in.", result)
   );
 });
 

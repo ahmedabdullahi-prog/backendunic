@@ -27,15 +27,14 @@ borrowRouter.get("/my", getMyBorrows);
 export const adminBorrowRouter = express.Router();
 
 adminBorrowRouter.use(protect);
-adminBorrowRouter.use(authorize("admin"));
+adminBorrowRouter.use(authorize("admin", "librarian"));
 
-adminBorrowRouter.get("/stats", getBorrowStats);
 adminBorrowRouter.get("/students/search", searchStudents);
 adminBorrowRouter.get("/", listBorrows);
 adminBorrowRouter.get("/:id", getBorrow);
 adminBorrowRouter.post("/", issueBook);
 adminBorrowRouter.post("/:id/return", returnBook);
-adminBorrowRouter.patch("/:id/extend", extendDueDate);
-adminBorrowRouter.patch("/:id/lost", markLost);
+adminBorrowRouter.patch("/:id/extend", authorize("admin"), extendDueDate);
+adminBorrowRouter.patch("/:id/lost", authorize("admin"), markLost);
 
 export default adminBorrowRouter;

@@ -2,6 +2,8 @@ import { catchAsync } from "../utils/catchAsync.js";
 import { sendSuccess, sendPaginated } from "../utils/apiResponse.js";
 import * as adminService from "../services/adminService.js";
 import * as registryService from "../services/registry.service.js";
+import { verifyStudentIdentityQr } from "../services/studentIdentityQrService.js";
+import { librarianService } from "../services/librarianService.js";
 
 // ─── Dashboard / Analytics ───────────────────────────────────────────────────
 export const getDashboard = catchAsync(async (req, res) => {
@@ -42,8 +44,21 @@ export const updateUserRole = catchAsync(async (req, res) => {
   sendSuccess(res, { user, message: "Role updated successfully" });
 });
 
+export const setUserLibrarianStatus = catchAsync(async (req, res) => {
+  const user = await adminService.setUserLibrarianStatus(
+    req.params.id,
+    req.body.enabled,
+    req.user._id
+  );
+  sendSuccess(res, { user, message: req.body.enabled ? "Librarian access granted" : "Librarian access revoked" });
+});
+
 export const updateUserPermissionOverrides = catchAsync(async (req, res) => {
-  const user = await adminService.updateUserPermissionOverrides(req.params.id, req.body.overrides || req.body);
+  const user = await adminService.updateUserPermissionOverrides(
+    req.params.id,
+    req.body.overrides || req.body,
+    req.user._id
+  );
   sendSuccess(res, { user, message: "User feature permissions updated" });
 });
 
@@ -70,6 +85,41 @@ export const getUserAuditLogs = catchAsync(async (req, res) => {
 export const deleteUser = catchAsync(async (req, res) => {
   await adminService.deleteUser(req.params.id, req.user._id);
   sendSuccess(res, { message: "User deleted successfully" });
+});
+
+// ─── Independent librarian accounts ────────────────────────────────────────
+export const listLibrarians = catchAsync(async (req, res) => {
+  const result = await librarianService.list(req.query);
+  sendPaginated(res, result);
+});
+
+export const createLibrarian = catchAsync(async (req, res) => {
+  const librarian = await librarianService.create(req.body, req.user._id);
+  sendSuccess(res, { librarian, message: "Librarian account created successfully." }, 201);
+});
+
+export const updateLibrarian = catchAsync(async (req, res) => {
+  const librarian = await librarianService.update(req.params.id, req.body, req.user._id);
+  sendSuccess(res, { librarian, message: "Librarian account updated successfully." });
+});
+
+export const updateLibrarianStatus = catchAsync(async (req, res) => {
+  const librarian = await librarianService.setStatus(req.params.id, req.body.status, req.user._id);
+  sendSuccess(res, { librarian, message: "Librarian status updated successfully." });
+});
+
+export const resetLibrarianPassword = catchAsync(async (req, res) => {
+  const librarian = await librarianService.resetPassword(
+    req.params.id,
+    req.body.password,
+    req.user._id
+  );
+  sendSuccess(res, { librarian, message: "Librarian password reset successfully." });
+});
+
+export const searchLibraryStudents = catchAsync(async (req, res) => {
+  const result = await librarianService.searchStudents(req.query);
+  sendPaginated(res, result);
 });
 
 // ─── University students ─────────────────────────────────────────────────────
@@ -130,7 +180,7 @@ export const bulkUpdateSeatReservations = catchAsync(async (req, res) => {
 
 // ─── QR check-in ──────────────────────────────────────────────────────────────
 export const lookupReservationByQr = catchAsync(async (req, res) => {
-  const result = await adminService.lookupReservationByQr(req.params.qrCode);
+  const result = await adminService.lookupReservationByQr(req.params.qrCode, req.user._id);
   sendSuccess(res, result);
 });
 
@@ -140,12 +190,12 @@ export const lookupReservationById = catchAsync(async (req, res) => {
 });
 
 export const adminCheckin = catchAsync(async (req, res) => {
-  const reservation = await adminService.adminCheckinReservation(req.params.reservationId);
+  const reservation = await adminService.adminCheckinReservation(req.params.reservationId, req.user._id);
   sendSuccess(res, { reservation, message: "Checked in successfully" });
 });
 
 export const adminCheckout = catchAsync(async (req, res) => {
-  const reservation = await adminService.adminCheckoutReservation(req.params.reservationId);
+  const reservation = await adminService.adminCheckoutReservation(req.params.reservationId, req.user._id);
   sendSuccess(res, { reservation, message: "Checked out successfully" });
 });
 
@@ -153,6 +203,11 @@ export const getQrStats = catchAsync(async (req, res) => {
   const stats = await adminService.getQrStats();
   // Flat stats at top level so both res.data.stats and res.data.checkInsToday work
   sendSuccess(res, { ...stats, stats });
+});
+
+export const verifyLibraryStudentQr = catchAsync(async (req, res) => {
+  const student = await verifyStudentIdentityQr(req.body?.token, req.user._id);
+  res.json({ success: true, data: { student } });
 });
 
 export const getSeatReservationStats = catchAsync(async (req, res) => {
@@ -167,27 +222,27 @@ export const listSeats = catchAsync(async (req, res) => {
 });
 
 export const getSeat = catchAsync(async (req, res) => {
-  const seat = await adminService.listSeats({ page: 1, limit: 1, _id: req.params.id });
+  const seat = await adminService.getSeatById(req.params.id);
   sendSuccess(res, { seat });
 });
 
 export const createSeat = catchAsync(async (req, res) => {
-  const seat = await adminService.createSeat(req.body);
+  const seat = await adminService.createSeat(req.body, req.user);
   sendSuccess(res, { seat, message: "Seat created successfully" }, 201);
 });
 
 export const updateSeat = catchAsync(async (req, res) => {
-  const seat = await adminService.updateSeat(req.params.id, req.body);
+  const seat = await adminService.updateSeat(req.params.id, req.body, req.user);
   sendSuccess(res, { seat, message: "Seat updated successfully" });
 });
 
 export const deleteSeat = catchAsync(async (req, res) => {
-  await adminService.deleteSeat(req.params.id);
+  await adminService.deleteSeat(req.params.id, req.user);
   sendSuccess(res, { message: "Seat deleted successfully" });
 });
 
 export const updateSeatStatus = catchAsync(async (req, res) => {
-  const seat = await adminService.updateSeatStatus(req.params.id, req.body.status);
+  const seat = await adminService.updateSeatStatus(req.params.id, req.body.status, req.user);
   sendSuccess(res, { seat, message: "Seat status updated" });
 });
 
@@ -208,7 +263,7 @@ export const getSeatTimeline = catchAsync(async (req, res) => {
 
 // ─── Books ────────────────────────────────────────────────────────────────────
 export const listBooks = catchAsync(async (req, res) => {
-  const result = await adminService.listBooks(req.query);
+  const result = await adminService.listBooks(req.query, req.user);
   sendPaginated(res, {
     data: result.data,
     pagination: result.pagination,
@@ -217,18 +272,23 @@ export const listBooks = catchAsync(async (req, res) => {
 });
 
 export const createBook = catchAsync(async (req, res) => {
-  const book = await adminService.createBook(req.body, req.files);
+  const book = await adminService.createBook(req.body, req.files, req.user);
   sendSuccess(res, { book, message: "Book created successfully" }, 201);
 });
 
 export const updateBook = catchAsync(async (req, res) => {
-  const book = await adminService.updateBook(req.params.id, req.body, req.files);
+  const book = await adminService.updateBook(req.params.id, req.body, req.files, req.user);
   sendSuccess(res, { book, message: "Book updated successfully" });
 });
 
 export const deleteBook = catchAsync(async (req, res) => {
-  await adminService.deleteBook(req.params.id);
-  sendSuccess(res, { message: "Book deleted successfully" });
+  const result = await adminService.deleteBook(req.params.id, req.user);
+  sendSuccess(res, { message: result.archived ? "Book archived because it has borrowing history." : "Book deleted successfully." });
+});
+
+export const getBookBorrowHistory = catchAsync(async (req, res) => {
+  const history = await adminService.getBookBorrowHistory(req.params.id, req.user);
+  sendSuccess(res, { history });
 });
 
 // ─── Book reservations ────────────────────────────────────────────────────────

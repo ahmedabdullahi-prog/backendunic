@@ -54,4 +54,6 @@ const courseSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+courseSchema.index({ department: 1, semester: 1 });
+
 export default mongoose.model("Course", courseSchema);

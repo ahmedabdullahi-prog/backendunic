@@ -18,6 +18,7 @@ import {
   updateProfile,
   getFirebaseConfig,
   saveFcmToken,
+  checkLibrarianId,
 } from "../controller/authController.js";
 
 import { uploadProfilePhoto } from "../middleware/uploadProfile.js";
@@ -70,6 +71,12 @@ authRoutes.put("/profile", protect, uploadProfilePhoto.single("photo"), updatePr
 
 /* ─── University ID Verification ─────────────────────────────────────────── */
 authRoutes.post("/university/check", protect, validate(checkUniversityIdSchema), checkUniversityId);
+authRoutes.post(
+  "/university/librarian/check",
+  loginLimiter,
+  validate(checkUniversityIdSchema),
+  checkLibrarianId
+);
 authRoutes.post("/university/confirm", protect, validate(confirmUniversityIdSchema), confirmUniversityId);
 
 /* ─── Firebase Push Notifications ─────────────────────────────────────────── */

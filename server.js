@@ -33,7 +33,10 @@ import { DateTime } from "luxon";
 import { createCorsOptions, resolveAllowedOrigins } from "./utils/corsConfig.js";
 
 import { livenessHandler, readinessHandler } from "./routes/healthRoutes.js";
-import { SEB_DIAGNOSTIC_BUILD_ID } from "./utils/sebCheck.js";
+import {
+  logSebDiagnostic,
+  SEB_DIAGNOSTIC_BUILD_ID,
+} from "./utils/sebCheck.js";
 
 const app = express();
 console.info("[SEB diagnostic build]", { buildId: SEB_DIAGNOSTIC_BUILD_ID });
@@ -60,6 +63,34 @@ app.use((req, res, next) => {
   const origin = req.headers.origin;
   if (origin && !allowedOrigins.includes(origin)) {
     return res.status(403).json({ success: false, message: "Origin is not allowed." });
+  }
+  next();
+});
+
+app.use((req, _res, next) => {
+  if (process.env.NODE_ENV !== "production" && req.method === "OPTIONS") {
+    const requestedSebHeaders = String(
+      req.headers["access-control-request-headers"] || "",
+    )
+      .split(",")
+      .map((header) => header.trim().toLowerCase())
+      .filter((header) => /^x-safeexambrowser-/i.test(header));
+    if (requestedSebHeaders.length) {
+      logSebDiagnostic({
+        stage: "cors-preflight",
+        reason: "CORS_SEB_HEADER_PREFLIGHT",
+        req,
+        method: req.headers["access-control-request-method"] || req.method,
+        requestedSebHeaders,
+        expectedConfigKeyCalculated: false,
+        corsAllowlistIncludesRequestedHeaders: requestedSebHeaders.every(
+          (header) => [
+            "x-safeexambrowser-configkeyhash",
+            "x-safeexambrowser-requesthash",
+          ].includes(header),
+        ),
+      });
+    }
   }
   next();
 });

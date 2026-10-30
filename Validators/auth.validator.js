@@ -28,7 +28,9 @@ export const registerSchema = z.object({
 });
 
 export const loginSchema = z.object({
-  email: z.string().trim().email("Invalid email address"),
+  email: z.string().trim().min(1, "Email, username, or University Librarian ID is required"),
+  username: z.string().trim().optional(),
+  librarianId: z.string().trim().optional(),
   password: z.string().min(1, "Password is required"),
   deviceId: z.string().optional(),
   turnstileToken: z.string().optional(),

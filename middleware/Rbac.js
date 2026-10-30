@@ -12,6 +12,25 @@ export const USER_FEATURE_KEYS = [
   "qr.scan",
 ];
 
+export const LIBRARIAN_PERMISSION_ALLOWLIST = new Set([
+  "book.view",
+  "book.create",
+  "book.edit",
+  "book.delete",
+  "book.borrow",
+  "seat.view",
+  "seat.create",
+  "seat.edit",
+  "seat.manage",
+  "reservation.view",
+  "reservation.view.all",
+  "student.view.library",
+  "checkin.manage",
+  "qr.view",
+  "qr.scan",
+  "qr.manage",
+]);
+
 // ─── Permission Cache (in-memory, refreshed on each request for now) ──────────
 const permissionCache = new Map();
 const CACHE_TTL = 60 * 1000; // 1 minute
@@ -51,7 +70,11 @@ export const applyPermissionOverrides = (basePermissions = [], overrides) => {
 
 export const getEffectivePermissions = async (user) => {
   const base = await getCachedPermissions(user.role);
-  return applyPermissionOverrides(base, user.permissionOverrides);
+  const permissions = applyPermissionOverrides(base, user.permissionOverrides);
+  if (user.role !== "librarian") return permissions;
+  return permissions.filter((permission) =>
+    LIBRARIAN_PERMISSION_ALLOWLIST.has(permission)
+  );
 };
 
 export const invalidateRoleCache = (roleName) => {

@@ -45,8 +45,10 @@ const {
   getUserById,
   updateUser,
   updateUserRole,
+  updateUserPermissionOverrides,
   updateUserStatus,
   updateUserUniversityVerification,
+  setUserLibrarianStatus,
 } = await import("../services/adminService.js");
 
 const query = (value) => {
@@ -268,5 +270,95 @@ describe("admin user details", () => {
         changes: [{ field: "universityVerified", from: true, to: false }],
       },
     }));
+  });
+
+  it("returns explicit permission overrides from the user detail endpoint", async () => {
+    const user = {
+      _id: userId,
+      name: "Library Staff",
+      email: "librarian@example.test",
+      role: "librarian",
+      status: "active",
+      accountStatus: "active",
+      permissionOverrides: new Map([
+        ["book.borrow", true],
+        ["lab.access", false],
+      ]),
+    };
+    mocks.user.findById.mockReturnValue(query(user));
+    mocks.registry.findOne.mockReturnValue(query(null));
+    mocks.auditLog.find.mockReturnValue(query([]));
+    mocks.reservation.countDocuments.mockResolvedValue(0);
+
+    const result = await getUserById(userId);
+
+    expect(result.user.permissionOverrides).toEqual({
+      "book.borrow": true,
+      "lab.access": false,
+    });
+    expect(mocks.user.findById.mock.results[0].value.select)
+      .toHaveBeenCalledWith(expect.stringContaining("permissionOverrides"));
+  });
+
+  it("requires independent librarian creation instead of converting a teacher account", async () => {
+    const user = {
+      _id: userId,
+      role: "teacher",
+      librarianPreviousRole: null,
+      status: "active",
+      accountStatus: "active",
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    mocks.user.findById.mockReturnValue({
+      select: vi.fn().mockResolvedValue(user),
+    });
+    await expect(setUserLibrarianStatus(userId, true, "admin-1"))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(user.role).toBe("teacher");
+    expect(user.save).not.toHaveBeenCalled();
+    expect(mocks.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it("does not grant librarian access to an existing admin", async () => {
+    const user = { _id: userId, role: "admin", save: vi.fn() };
+    mocks.user.findById.mockReturnValue({
+      select: vi.fn().mockResolvedValue(user),
+    });
+
+    await expect(setUserLibrarianStatus(userId, true, "admin-1"))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(user.save).not.toHaveBeenCalled();
+    expect(mocks.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it("persists permission overrides and audits the administrator who changed them", async () => {
+    const user = {
+      _id: userId,
+      permissionOverrides: new Map([["book.borrow", false]]),
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    mocks.user.findById.mockResolvedValue(user);
+
+    await updateUserPermissionOverrides(
+      userId,
+      { "book.borrow": true, "lab.access": false },
+      "admin-1"
+    );
+
+    expect(user.permissionOverrides).toEqual(new Map([
+      ["book.borrow", true],
+      ["lab.access", false],
+    ]));
+    expect(mocks.auditLog.create).toHaveBeenCalledWith({
+      userId,
+      action: "user_permission_overrides_updated",
+      details: {
+        changes: [
+          { permission: "book.borrow", from: false, to: true },
+          { permission: "lab.access", from: null, to: false },
+        ],
+      },
+      performedBy: "admin-1",
+    });
   });
 });

@@ -184,6 +184,8 @@ export const buildBookListQuery = (query = {}) => {
       { title: new RegExp(escapeRegex(search), "i") },
       { author: new RegExp(escapeRegex(search), "i") },
       { isbn: new RegExp(escapeRegex(search), "i") },
+      { bookIdentifier: new RegExp(escapeRegex(search), "i") },
+      { publisher: new RegExp(escapeRegex(search), "i") },
       { category: new RegExp(escapeRegex(search), "i") },
     ];
   }
@@ -640,7 +642,7 @@ export const getUserById = async (id) => {
   assertValidObjectId(id, "user id");
 
   const user = await User.findById(id)
-    .select("_id name fullName displayName email role status accountStatus emailVerified isVerified isUniversityVerified universityVerified universityId studentId registryId department avatar photo provider googleId loginAttempts devices createdAt updatedAt lastLogin")
+    .select("_id name fullName displayName email role status accountStatus emailVerified isVerified isUniversityVerified universityVerified universityId studentId registryId department avatar photo provider googleId loginAttempts devices permissionOverrides createdAt updatedAt lastLogin")
     .lean();
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
 
@@ -690,6 +692,10 @@ export const getUserById = async (id) => {
 
   const { registryId, ...userDoc } = user;
   const universityVerification = resolveUniversityVerification(userDoc);
+  const rawPermissionOverrides = userDoc.permissionOverrides;
+  const permissionOverrides = rawPermissionOverrides instanceof Map
+    ? Object.fromEntries(rawPermissionOverrides)
+    : { ...(rawPermissionOverrides || {}) };
   const safeUser = {
     _id: userDoc._id,
     name: userDoc.name || userDoc.fullName || userDoc.displayName || "",
@@ -713,6 +719,7 @@ export const getUserById = async (id) => {
     devices: Array.isArray(userDoc.devices)
       ? userDoc.devices.map(({ deviceId, userAgent, lastActive }) => ({ deviceId, userAgent, lastActive }))
       : [],
+    permissionOverrides,
     createdAt: userDoc.createdAt || null,
     updatedAt: userDoc.updatedAt || null,
     lastLogin: userDoc.lastLogin || null,
@@ -845,9 +852,16 @@ export const updateUserRole = async (id, role, requestingAdminId) => {
   const validRole = await Role.findOne({ name: clean });
   if (!validRole) throw Object.assign(new Error("Invalid role"), { statusCode: 400 });
 
-  const before = await User.findById(id).select("role").lean();
+  const before = await User.findById(id).select("role librarianPreviousRole").lean();
   if (!before) throw Object.assign(new Error("User not found"), { statusCode: 404 });
-  const user = await User.findByIdAndUpdate(id, { role: clean }, { returnDocument: "after" });
+  if (clean === "librarian" || before.role === "librarian") {
+    throw Object.assign(
+      new Error("Manage independent librarian accounts from the Librarians tab."),
+      { statusCode: 409 }
+    );
+  }
+  const updates = { role: clean };
+  const user = await User.findByIdAndUpdate(id, updates, { returnDocument: "after" });
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
   const changes = buildAuditChanges({ role: before.role }, { role: user.role }, ["role"]);
   if (changes.length) {
@@ -856,15 +870,70 @@ export const updateUserRole = async (id, role, requestingAdminId) => {
   return user;
 };
 
+export const setUserLibrarianStatus = async (id, enabled, requestingAdminId) => {
+  assertValidObjectId(id, "user id");
+  if (typeof enabled !== "boolean") {
+    throw Object.assign(new Error("enabled must be a boolean"), { statusCode: 400 });
+  }
+  if (String(id) === String(requestingAdminId)) {
+    throw Object.assign(new Error("You cannot change your own role."), { statusCode: 403 });
+  }
+
+  const user = await User.findById(id).select(
+    "role librarianPreviousRole status accountStatus"
+  );
+  if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
+
+  const previousRole = user.role;
+  if (enabled) {
+    throw Object.assign(
+      new Error("Librarian accounts must be created independently from the Librarians tab."),
+      { statusCode: 409 }
+    );
+  } else {
+    if (user.role !== "librarian") return user;
+
+    let restoredRole = user.librarianPreviousRole;
+    if (!["student", "teacher"].includes(restoredRole)) {
+      const registry = await Registry.findOne({
+        claimedBy: user._id,
+        isClaimed: true,
+        role: { $in: ["student", "teacher"] },
+      }).select("role");
+      restoredRole = registry?.role;
+    }
+    if (!["student", "teacher"].includes(restoredRole)) {
+      throw Object.assign(
+        new Error("Cannot revoke librarian access without a restorable student or teacher role."),
+        { statusCode: 409 }
+      );
+    }
+    user.role = restoredRole;
+    user.librarianPreviousRole = null;
+  }
+
+  await user.save();
+  await AuditLog.create({
+    userId: user._id,
+    action: enabled ? "librarian_access_granted" : "librarian_access_revoked",
+    details: {
+      changes: [{ field: "role", from: previousRole, to: user.role }],
+    },
+    performedBy: requestingAdminId,
+  });
+  return user;
+};
+
 /** Update per-user feature locks (permissionOverrides) */
-export const updateUserPermissionOverrides = async (id, overrides = {}) => {
+export const updateUserPermissionOverrides = async (id, overrides = {}, requestingAdminId) => {
   assertValidObjectId(id, "user id");
   const user = await User.findById(id);
   if (!user) throw Object.assign(new Error("User not found"), { statusCode: 404 });
 
-  const next = user.permissionOverrides instanceof Map
+  const previous = user.permissionOverrides instanceof Map
     ? new Map(user.permissionOverrides)
     : new Map(Object.entries(user.permissionOverrides || {}));
+  const next = new Map(previous);
 
   for (const [key, value] of Object.entries(overrides)) {
     if (!USER_FEATURE_KEYS.includes(key)) continue;
@@ -872,12 +941,32 @@ export const updateUserPermissionOverrides = async (id, overrides = {}) => {
     else next.set(key, Boolean(value));
   }
 
+  const changedKeys = new Set([...previous.keys(), ...next.keys()]);
+  const changes = [...changedKeys]
+    .filter((key) => previous.get(key) !== next.get(key) || previous.has(key) !== next.has(key))
+    .map((permission) => ({
+      permission,
+      from: previous.has(permission) ? previous.get(permission) : null,
+      to: next.has(permission) ? next.get(permission) : null,
+    }));
+
   user.permissionOverrides = next;
   await user.save();
+  if (changes.length) {
+    await AuditLog.create({
+      userId: user._id,
+      action: "user_permission_overrides_updated",
+      details: { changes },
+      performedBy: requestingAdminId,
+    });
+  }
   return user;
 };
 
 export const updateUserStatus = async (id, status, requestingAdminId, reason) => {
+  if (!["active", "suspended", "banned", "pending"].includes(status)) {
+    throw Object.assign(new Error("Invalid account status"), { statusCode: 400 });
+  }
   if (String(id) === String(requestingAdminId)) {
     throw Object.assign(new Error("You cannot change your own account status."), { statusCode: 403 });
   }
@@ -978,9 +1067,8 @@ export const deleteUser = async (id, requestingAdminId) => {
 export const getUserAuditLogs = getSafeUserAuditLogs;
 
 // ─── University Students (now backed by the shared Registry model) ─────────
-// NOTE: Registry has no `status` or `faculty` field, and `role` is the only
-// student/teacher distinguisher (enum: "student" | "teacher"), so those old
-// UniversityStudent-shaped filters/fields are dropped or remapped below.
+// Registry has no `faculty` field; its role distinguishes students, teachers,
+// and librarian ID records.
 export const listUniversityStudents = async (query) => {
   const {
     search,
@@ -998,7 +1086,7 @@ export const listUniversityStudents = async (query) => {
   const filter = {};
   if (semester && semester !== "all") filter.semester = Number(semester);
   if (gender && gender !== "all") filter.gender = gender.toLowerCase(); // schema enum is lowercase
-  if (role && role !== "all") filter.role = role; // "student" | "teacher"
+  if (role && role !== "all") filter.role = role;
   if (status && status !== "all") filter.status = status;
   if (isClaimed && isClaimed !== "all") filter.isClaimed = isClaimed === "true";
   if (department) filter.department = new RegExp(escapeRegex(department), "i");
@@ -1369,16 +1457,46 @@ export const adminCheckoutReservation = async (id, adminId = null) => {
 // ✅ FIX: verifies the HMAC signature (from reservationService.js) before
 // touching the DB at all — a malformed/forged QR now fails fast with a
 // clean 400 instead of falling through to "not found" after a query.
-export const lookupReservationByQr = async (qrCode) => {
+export const lookupReservationByQr = async (qrCode, adminId = null) => {
   const code = String(qrCode || "").trim();
-  if (!code) throw Object.assign(new Error("QR code is required"), { statusCode: 400 });
+  const recordRejectedScan = async () => {
+    try {
+      await AuditLog.create({
+        action: "reservation_qr_verification_failed",
+        details: { result: "rejected" },
+        performedBy: adminId,
+      });
+    } catch (err) {
+      console.error("AuditLog write failed (rejected QR verification):", err.message);
+    }
+  };
+  if (!code) {
+    await recordRejectedScan();
+    throw Object.assign(new Error("QR code is required"), { statusCode: 400 });
+  }
 
   if (!verifyQrTokenSignature(code)) {
+    await recordRejectedScan();
     throw Object.assign(new Error("Invalid or tampered QR code"), { statusCode: 400 });
   }
 
   const r = await Reservation.findOne({ qrCode: code }).populate("user").populate("seat").lean();
-  if (!r) throw Object.assign(new Error("No reservation found for this QR code"), { statusCode: 404 });
+  if (!r) {
+    await recordRejectedScan();
+    throw Object.assign(new Error("No reservation found for this QR code"), { statusCode: 404 });
+  }
+
+  try {
+    await ReservationLog.create({
+      user: r.user?._id ?? r.user,
+      reservation: r._id,
+      seat: r.seat?._id ?? r.seat ?? null,
+      action: "qr_verify",
+      admin: adminId,
+    });
+  } catch (err) {
+    console.error("ReservationLog write failed (QR verification):", err.message);
+  }
 
   return { reservation: r, warnings: buildCheckinWarnings(r) };
 };
@@ -1576,27 +1694,113 @@ export const listSeats = async (query) => {
   };
 };
 
-export const createSeat = (data) => Seat.create(data);
+const auditLibraryChange = (user, action, changes) => {
+  if (!user?._id) return Promise.resolve();
+  return AuditLog.create({
+    userId: user._id,
+    performedBy: user._id,
+    action,
+    details: { changes },
+  });
+};
 
-export const updateSeat = async (id, data) => {
-  const seat = await Seat.findByIdAndUpdate(id, data, { returnDocument: "after", runValidators: true });
-  if (!seat) throw Object.assign(new Error("Seat not found"), { statusCode: 404 });
+export const createSeat = async (data, actor) => {
+  const seat = await Seat.create({
+    ...data,
+    isActive: data.status ? data.status === "available" : data.isActive,
+    status: data.status || (data.isActive === false ? "unavailable" : "available"),
+  });
+  await auditLibraryChange(actor, "library_seat_created", [
+    { field: "seatNumber", from: null, to: seat.seatNumber },
+  ]);
   return seat;
 };
 
-export const deleteSeat = async (id) => {
+export const getSeatById = async (id) => {
+  assertValidObjectId(id, "seat id");
+  const seat = await Seat.findById(id).lean();
+  if (!seat) throw Object.assign(new Error("Seat not found"), { statusCode: 404 });
+  return withId(seat);
+};
+
+export const updateSeat = async (id, data, actor) => {
+  const updates = { ...data };
+  if (updates.status) updates.isActive = updates.status === "available";
+  else if (updates.isActive !== undefined && updates.status === undefined) {
+    updates.status = updates.isActive ? "available" : "unavailable";
+  }
+  const before = await Seat.findById(id).lean();
+  if (!before) throw Object.assign(new Error("Seat not found"), { statusCode: 404 });
+  if (updates.isActive === false) {
+    const now = getOfficialNow();
+    const pendingCutoff = new Date(now.getTime() - NO_SHOW_MINUTES * 60_000);
+    if (await Reservation.exists({
+      seat: id,
+      endTime: { $gt: now },
+      $or: [
+        { status: "active" },
+        { status: "pending", startTime: { $gt: pendingCutoff } },
+      ],
+    })) {
+      throw Object.assign(new Error("Seat has a current or valid upcoming reservation and cannot be disabled."), { statusCode: 409 });
+    }
+  }
+  const seat = await Seat.findByIdAndUpdate(id, updates, { returnDocument: "after", runValidators: true });
+  if (!seat) throw Object.assign(new Error("Seat not found"), { statusCode: 404 });
+  await auditLibraryChange(actor, "library_seat_updated", [
+    { field: "seatNumber", from: before.seatNumber, to: seat.seatNumber },
+    { field: "status", from: before.status || (before.isActive ? "available" : "unavailable"), to: seat.status },
+  ]);
+  return seat;
+};
+
+export const deleteSeat = async (id, actor) => {
   assertValidObjectId(id, "seat id");
   if (await Reservation.exists({ seat: id })) {
     throw Object.assign(new Error("This seat has reservation history and cannot be deleted."), { statusCode: 409 });
   }
   const seat = await Seat.findByIdAndDelete(id);
   if (!seat) throw Object.assign(new Error("Seat not found"), { statusCode: 404 });
+  await auditLibraryChange(actor, "library_seat_deleted", [
+    { field: "seatNumber", from: seat.seatNumber, to: null },
+  ]);
   return seat;
 };
 
-export const updateSeatStatus = async (id, status) => {
-  const seat = await Seat.findByIdAndUpdate(id, { status }, { returnDocument: "after" });
+export const updateSeatStatus = async (id, status, actor) => {
+  const normalizedStatus = status === "active"
+    ? "available"
+    : status === "inactive"
+      ? "unavailable"
+      : status;
+  if (!["available", "unavailable", "maintenance"].includes(normalizedStatus)) {
+    throw Object.assign(new Error("Invalid seat status."), { statusCode: 400 });
+  }
+  const before = await Seat.findById(id).lean();
+  if (!before) throw Object.assign(new Error("Seat not found"), { statusCode: 404 });
+  if (normalizedStatus !== "available") {
+    const now = getOfficialNow();
+    const pendingCutoff = new Date(now.getTime() - NO_SHOW_MINUTES * 60_000);
+    if (await Reservation.exists({
+      seat: id,
+      endTime: { $gt: now },
+      $or: [
+        { status: "active" },
+        { status: "pending", startTime: { $gt: pendingCutoff } },
+      ],
+    })) {
+      throw Object.assign(new Error("Seat has a current or valid upcoming reservation and cannot be taken out of service."), { statusCode: 409 });
+    }
+  }
+  const seat = await Seat.findByIdAndUpdate(
+    id,
+    { status: normalizedStatus, isActive: normalizedStatus === "available" },
+    { returnDocument: "after", runValidators: true }
+  );
   if (!seat) throw Object.assign(new Error("Seat not found"), { statusCode: 404 });
+  await auditLibraryChange(actor, "library_seat_status_changed", [
+    { field: "status", from: before.status || (before.isActive ? "available" : "unavailable"), to: normalizedStatus },
+  ]);
   return seat;
 };
 
@@ -1632,8 +1836,11 @@ export const getSeatTimeline = async (id, date) => {
 };
 
 // ─── Books ──────────────────────────────────────────────────────────────────
-export const listBooks = async (query = {}) => {
+export const listBooks = async (query = {}, actor = null) => {
   const { filter, pagination, sort } = buildBookListQuery(query);
+  if (actor?.role === "librarian") {
+    filter.format = { $in: ["physical", "both"] };
+  }
   const { page, limit } = pagination;
   const skip = (Number(page) - 1) * Number(limit);
 
@@ -1676,7 +1883,14 @@ export const listBooks = async (query = {}) => {
   };
 };
 
-export const createBook = async (data, files) => {
+export const createBook = async (data, files, actor = null) => {
+  if (actor?.role === "librarian" && !["physical", "both", undefined, ""].includes(data.format)) {
+    throw Object.assign(new Error("Librarians may only manage physical library books."), { statusCode: 403 });
+  }
+  if (actor?.role === "librarian" && !data.format) data.format = "physical";
+  if (actor?.role === "librarian" && files?.ebookFile?.[0]) {
+    throw Object.assign(new Error("Librarians may upload physical book covers, not e-book files."), { statusCode: 403 });
+  }
   if (files?.coverImage?.[0]) {
     const result = await uploadCoverImage(files.coverImage[0].buffer);
     data.coverImage = { url: result.secure_url, publicId: result.public_id };
@@ -1685,12 +1899,48 @@ export const createBook = async (data, files) => {
     const result = await uploadEbookFile(files.ebookFile[0].buffer);
     data.ebookFile = { publicId: result.public_id, resourceType: result.resource_type };
   }
-  return Book.create(data);
+  const book = await Book.create(data);
+  await auditLibraryChange(actor, "library_book_created", [
+    { field: "title", from: null, to: book.title },
+    { field: "isbn", from: null, to: book.isbn || null },
+  ]);
+  return book;
 };
 
-export const updateBook = async (id, data, files) => {
+export const updateBook = async (id, data, files, actor = null) => {
   const existingBook = await Book.findById(id);
   if (!existingBook) throw Object.assign(new Error("Book not found"), { statusCode: 404 });
+  if (actor?.role === "librarian" && !["physical", "both"].includes(existingBook.format)) {
+    throw Object.assign(new Error("Librarians may only manage physical library books."), { statusCode: 403 });
+  }
+  if (actor?.role === "librarian" && data.format && !["physical", "both"].includes(data.format)) {
+    throw Object.assign(new Error("Librarians may only manage physical library books."), { statusCode: 403 });
+  }
+  if (actor?.role === "librarian" && files?.ebookFile?.[0]) {
+    throw Object.assign(new Error("Librarians may upload physical book covers, not e-book files."), { statusCode: 403 });
+  }
+  if (data.status === "archived") {
+    const activeLoans = await Borrow.countDocuments({
+      book: id,
+      status: { $in: ["active", "overdue"] },
+    });
+    if (activeLoans) {
+      throw Object.assign(new Error("A book with active loans cannot be archived."), { statusCode: 409 });
+    }
+  }
+  if (data.totalCopies !== undefined && Number(data.totalCopies) < existingBook.totalCopies) {
+    const activeLoans = await Borrow.countDocuments({
+      book: id,
+      status: { $in: ["active", "overdue"] },
+    });
+    if (Number(data.totalCopies) < activeLoans) {
+      throw Object.assign(new Error("Total copies cannot be lower than the number of books currently on loan."), { statusCode: 409 });
+    }
+    data.availableCopies = Math.min(
+      Number(data.availableCopies ?? existingBook.availableCopies),
+      Number(data.totalCopies) - activeLoans
+    );
+  }
 
   if (files?.coverImage?.[0]) {
     if (existingBook.coverImage?.publicId) {
@@ -1709,13 +1959,38 @@ export const updateBook = async (id, data, files) => {
   }
 
   const book = await Book.findByIdAndUpdate(id, data, { returnDocument: "after", runValidators: true });
+  if (!book) throw Object.assign(new Error("Book not found"), { statusCode: 404 });
+  await auditLibraryChange(actor, "library_book_updated", [
+    { field: "title", from: existingBook.title, to: book.title },
+    { field: "isbn", from: existingBook.isbn || null, to: book.isbn || null },
+    { field: "totalCopies", from: existingBook.totalCopies, to: book.totalCopies },
+    { field: "shelfLocation", from: existingBook.shelfLocation || null, to: book.shelfLocation || null },
+  ]);
   return book;
 };
 
-export const deleteBook = async (id) => {
-  const book = await Book.findByIdAndDelete(id);
+export const deleteBook = async (id, actor = null) => {
+  const book = await Book.findById(id);
   if (!book) throw Object.assign(new Error("Book not found"), { statusCode: 404 });
 
+  const activeLoans = await Borrow.countDocuments({
+    book: id,
+    status: { $in: ["active", "overdue"] },
+  });
+  if (activeLoans) {
+    throw Object.assign(new Error("This book has active loans and cannot be deleted or archived."), { statusCode: 409 });
+  }
+  const hasHistory = await Borrow.exists({ book: id });
+  if (hasHistory) {
+    book.status = "archived";
+    await book.save();
+    await auditLibraryChange(actor, "library_book_archived", [
+      { field: "status", from: "active", to: "archived" },
+    ]);
+    return { book, archived: true };
+  }
+
+  await Book.findByIdAndDelete(id);
   if (book.coverImage?.publicId) {
     await deleteCloudinaryResource(book.coverImage.publicId, "image", "upload");
   }
@@ -1723,7 +1998,26 @@ export const deleteBook = async (id) => {
     await deleteCloudinaryResource(book.ebookFile.publicId, book.ebookFile.resourceType || "raw", "authenticated");
   }
 
-  return book;
+  await auditLibraryChange(actor, "library_book_deleted", [
+    { field: "title", from: book.title, to: null },
+    { field: "isbn", from: book.isbn || null, to: null },
+  ]);
+  return { book, archived: false };
+};
+
+export const getBookBorrowHistory = async (id, actor = null) => {
+  assertValidObjectId(id, "book id");
+  const book = await Book.findById(id).select("format").lean();
+  if (!book || (actor?.role === "librarian" && book.format === "ebook")) {
+    throw Object.assign(new Error("Book not found"), { statusCode: 404 });
+  }
+  return Borrow.find({ book: id })
+    .select("borrower status borrowedAt dueDate returnedAt issuedBy returnedBy")
+    .populate("borrower", "name fullName universityId studentId")
+    .populate("issuedBy", "name fullName")
+    .populate("returnedBy", "name fullName")
+    .sort({ borrowedAt: -1 })
+    .lean();
 };
 
 // ─── Book reservations (Borrow model — there is no BookReservation model) ──

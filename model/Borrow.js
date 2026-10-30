@@ -29,6 +29,31 @@ const borrowSchema = new mongoose.Schema(
       default: null,
     },
 
+    returnedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    lostAt: {
+      type: Date,
+      default: null,
+    },
+
+    lostBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    activeBorrow: {
+      type: Boolean,
+      default() {
+        return ["active", "overdue"].includes(this.status);
+      },
+      select: false,
+    },
+
     status: {
       type: String,
       enum: ["active", "returned", "overdue", "lost"],
@@ -77,6 +102,10 @@ borrowSchema.index({ book: 1, status: 1 });
 borrowSchema.index({ dueDate: 1, status: 1 });
 borrowSchema.index({ status: 1 });
 borrowSchema.index({ createdAt: -1 });
+borrowSchema.index(
+  { book: 1, borrower: 1 },
+  { unique: true, partialFilterExpression: { activeBorrow: true } }
+);
 
 const Borrow = mongoose.model("Borrow", borrowSchema);
 export default Borrow;

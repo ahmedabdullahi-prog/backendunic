@@ -16,5 +16,6 @@ const readingProgressSchema = new mongoose.Schema(
 
 readingProgressSchema.index({ userId: 1, bookId: 1 }, { unique: true });
 readingProgressSchema.index({ userId: 1, lastReadAt: -1 });
+readingProgressSchema.index({ lastReadAt: -1 });
 
 export default mongoose.model("ReadingProgress", readingProgressSchema);

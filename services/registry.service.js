@@ -4,19 +4,88 @@ import { registryRepository } from "../repositories/registry.js";
 import { userRepository } from "../repositories/user.js";
 import AppError from "../utils/AppError.js";
 import Teacher from "../model/Teacher.js";
+import Librarian from "../model/Librarian.js";
+
+const normalizeRegistryId = (value) =>
+  String(value || "").trim().toUpperCase().replace(/^L\s*(\d+)$/, "L $1");
+
+const registryIdVariants = (value) => {
+  const normalizedId = normalizeRegistryId(value);
+  const compactId = normalizedId.replace(/^L (\d+)$/, "L$1");
+  return [...new Set([normalizedId, compactId])];
+};
 
 export const registryService = {
+  async checkLibrarianId(librarianId) {
+    const formattedId = normalizeRegistryId(librarianId);
+    const librarian = await Librarian.findOne({
+      librarianId: { $in: registryIdVariants(formattedId) },
+    }).lean();
+
+    if (!librarian) {
+      throw new AppError(
+        "No record was found for this University ID.",
+        404,
+        "error_id_not_found"
+      );
+    }
+    if (librarian.status !== "active") {
+      throw new AppError(
+        "This librarian account is inactive or unavailable. Please contact an administrator.",
+        403,
+        "error_librarian_inactive"
+      );
+    }
+
+    return {
+      universityId: librarian.librarianId,
+      librarianId: librarian.librarianId,
+      accountType: "librarian",
+      role: "librarian",
+      requiresLogin: true,
+      isAvailable: false,
+    };
+  },
+
+  async _getLibrarianIdResult(librarianId) {
+    const librarian = await Librarian.findOne({
+      librarianId: { $in: registryIdVariants(librarianId) },
+    }).lean();
+    if (!librarian || librarian.status !== "active") {
+      throw new AppError(
+        "This librarian account is inactive or unavailable. Please contact an administrator.",
+        403,
+        "error_librarian_inactive"
+      );
+    }
+
+    return {
+      universityId: librarian.librarianId,
+      librarianId: librarian.librarianId,
+      accountType: "librarian",
+      role: "librarian",
+      requiresLogin: true,
+      isAvailable: false,
+    };
+  },
+
   /**
    * Step 1: Check if a university ID exists in the (real) registry and
    * is unclaimed. No dev-mode auto-create, no test password hints —
    * an ID that isn't in the database is simply not found.
    */
   async checkUniversityId(universityId) {
-    const formattedId = universityId.trim().toUpperCase();
-
-    const registryEntry = await registryRepository.findByUniversityId(formattedId);
+    const formattedId = normalizeRegistryId(universityId);
+    const registryEntries = await Promise.all(
+      registryIdVariants(formattedId).map((id) => registryRepository.findByUniversityId(id))
+    );
+    const registryEntry = registryEntries.find(Boolean);
 
     if (!registryEntry) {
+      const librarian = await Librarian.findOne({
+        librarianId: { $in: registryIdVariants(formattedId) },
+      }).lean();
+      if (librarian) return this._getLibrarianIdResult(formattedId);
       throw new AppError(
         "No record was found for this University ID.",
         404,
@@ -24,11 +93,22 @@ export const registryService = {
       );
     }
 
+    if (registryEntry.role === "librarian") {
+      return this._getLibrarianIdResult(formattedId);
+    }
+
     if (registryEntry.isClaimed) {
       throw new AppError(
         "This University ID has already been claimed by another account",
         400,
         "error_id_already_claimed"
+      );
+    }
+    if (registryEntry.status !== "active") {
+      throw new AppError(
+        "This University ID is not active and cannot be linked.",
+        403,
+        "error_id_inactive"
       );
     }
 
@@ -46,17 +126,20 @@ export const registryService = {
    *
    * The registry row must already exist (pre-seeded) — there is no
    * auto-create path. Verifies full name + registry password against
-   * the real hash, then links the row to the requesting user.
+   * the real hash, then links eligible student or teacher rows.
    */
   async confirmUniversityId(userId, { universityId, fullName, registryPassword, password }) {
-    const formattedId = universityId.trim().toUpperCase();
+    const formattedId = normalizeRegistryId(universityId);
 
     // Explicitly opt in to the `password` field — it's `select: false`
     // on the schema, so a plain findOne would leave it undefined and
     // crash bcrypt.compare with "Illegal arguments: string, undefined".
-    const registryEntry = await registryRepository.findByUniversityId(formattedId, {
-      includePassword: true,
-    });
+    const registryEntries = await Promise.all(
+      registryIdVariants(formattedId).map((id) =>
+        registryRepository.findByUniversityId(id, { includePassword: true })
+      )
+    );
+    const registryEntry = registryEntries.find(Boolean);
 
     const passwordToCheck = registryPassword || password;
     if (!passwordToCheck) {
@@ -74,8 +157,23 @@ export const registryService = {
       );
     }
 
+    if (registryEntry.role === "librarian") {
+      throw new AppError(
+        "Librarian IDs cannot be claimed through student or teacher registration.",
+        403,
+        "error_librarian_registry_id"
+      );
+    }
+
     if (registryEntry.isClaimed) {
       throw new AppError("This University ID has already been claimed", 400, "error_id_already_claimed");
+    }
+    if (registryEntry.status !== "active") {
+      throw new AppError(
+        "This University ID is not active and cannot be linked.",
+        403,
+        "error_id_inactive"
+      );
     }
 
     const inputName = fullName.trim().toLowerCase();

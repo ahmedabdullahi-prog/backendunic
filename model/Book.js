@@ -26,6 +26,10 @@ const bookSchema = new mongoose.Schema(
       trim:  true,
     },
 
+    publisher: { type: String, trim: true },
+    publicationYear: { type: Number, min: 0 },
+    bookIdentifier: { type: String, trim: true, uppercase: true, unique: true, sparse: true },
+
     description: {
       type:  String,
       trim:  true,

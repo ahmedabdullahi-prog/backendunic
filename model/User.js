@@ -39,6 +39,12 @@ const userSchema = new mongoose.Schema(
       trim: true,
       default: "guest",
     },
+    librarianPreviousRole: {
+      type: String,
+      enum: ["student", "teacher", null],
+      default: null,
+      select: false,
+    },
 
     status: {
       type: String,
@@ -164,5 +170,7 @@ userSchema.index(
   { username: 1 },
   { unique: true, partialFilterExpression: { username: { $type: "string" } } }
 );
+userSchema.index({ role: 1, createdAt: -1 });
+userSchema.index({ role: 1, accountStatus: 1 });
 
 export default mongoose.model("User", userSchema);

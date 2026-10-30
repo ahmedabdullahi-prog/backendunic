@@ -120,6 +120,7 @@ export const listBooks = async (req, res, next) => {
     } = req.query;
 
     const filter = {};
+    const librarianPhysicalCatalog = req.user?.role === "librarian";
 
     if (search.trim()) {
       const re = new RegExp(escapeRegex(search.trim()), "i");
@@ -127,11 +128,17 @@ export const listBooks = async (req, res, next) => {
         { title: re },
         { author: re },
         { isbn: re },
+        { bookIdentifier: re },
+        { publisher: re },
         { category: re },
       ];
     }
 
-    if (format && format !== "all") filter.format = format;
+    if (librarianPhysicalCatalog) {
+      filter.format = { $in: ["physical", "both"] };
+    } else if (format && format !== "all") {
+      filter.format = format;
+    }
     if (status && status !== "all") filter.status = status;
     if (category && category !== "all") filter.category = category;
 
@@ -151,10 +158,16 @@ export const listBooks = async (req, res, next) => {
         { title: re },
         { author: re },
         { isbn: re },
+        { bookIdentifier: re },
+        { publisher: re },
         { category: re },
       ];
     }
-    if (format && format !== "all") statsFilter.format = format;
+    if (librarianPhysicalCatalog) {
+      statsFilter.format = { $in: ["physical", "both"] };
+    } else if (format && format !== "all") {
+      statsFilter.format = format;
+    }
     if (status && status !== "all") statsFilter.status = status;
     if (category && category !== "all") statsFilter.category = category;
 
@@ -198,7 +211,9 @@ export const listBooks = async (req, res, next) => {
 export const getBook = async (req, res, next) => {
   try {
     const book = await Book.findById(req.params.id);
-    if (!book) return next(new AppError("Book not found", 404));
+    if (!book || (req.user?.role === "librarian" && book.format === "ebook")) {
+      return next(new AppError("Book not found", 404));
+    }
 
     res.json({ success: true, data: book });
   } catch (err) {

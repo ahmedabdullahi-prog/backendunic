@@ -2,17 +2,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   user: { find: vi.fn(), findById: vi.fn(), countDocuments: vi.fn() },
-  auditLog: { find: vi.fn() },
-  seat: { find: vi.fn(), countDocuments: vi.fn(), aggregate: vi.fn(), findByIdAndDelete: vi.fn() },
+  auditLog: { find: vi.fn(), create: vi.fn() },
+  seat: {
+    find: vi.fn(),
+    countDocuments: vi.fn(),
+    aggregate: vi.fn(),
+    findByIdAndDelete: vi.fn(),
+    findByIdAndUpdate: vi.fn(),
+  },
   reservation: {
     find: vi.fn(),
     findById: vi.fn(),
+    findOne: vi.fn(),
+    findOneAndUpdate: vi.fn(),
     countDocuments: vi.fn(),
     aggregate: vi.fn(),
     exists: vi.fn(),
   },
   registry: { find: vi.fn(), findOne: vi.fn() },
-  reservationLog: { find: vi.fn() },
+  reservationLog: { find: vi.fn(), create: vi.fn() },
+  verifyQrTokenSignature: vi.fn(),
 }));
 
 vi.mock("../model/User.js", () => ({ default: mocks.user }));
@@ -21,7 +30,9 @@ vi.mock("../model/Seat.js", () => ({ default: mocks.seat }));
 vi.mock("../model/Reservation.js", () => ({ default: mocks.reservation }));
 vi.mock("../model/Registry.js", () => ({ default: mocks.registry }));
 vi.mock("../model/ReservationLog.js", () => ({ default: mocks.reservationLog }));
-vi.mock("../services/reservation.service.js", () => ({ verifyQrTokenSignature: vi.fn() }));
+vi.mock("../services/reservation.service.js", () => ({
+  verifyQrTokenSignature: mocks.verifyQrTokenSignature,
+}));
 vi.mock("../services/analyticsService.js", () => ({
   getReservationTrend: vi.fn(),
   getReservationStatusBreakdown: vi.fn(),
@@ -32,7 +43,18 @@ vi.mock("../services/analyticsService.js", () => ({
   getExtendedDashboardStats: vi.fn(),
 }));
 
-const { getReservationById, getSeatTimeline, getUserById, listReservations, listSeats, listUsers, deleteSeat } =
+const {
+  getReservationById,
+  getSeatTimeline,
+  getUserById,
+  listReservations,
+  listSeats,
+  listUsers,
+  deleteSeat,
+  adminCheckinReservation,
+  adminCheckoutReservation,
+  lookupReservationByQr,
+} =
   await import("../services/adminService.js");
 
 const query = (value) => {
@@ -52,6 +74,7 @@ describe("admin reservation and seat data", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-23T06:00:00.000Z"));
     vi.clearAllMocks();
+    mocks.reservationLog.create.mockResolvedValue({});
   });
 
   afterEach(() => vi.useRealTimers());
@@ -185,6 +208,74 @@ describe("admin reservation and seat data", () => {
       "user",
       "fullName name email universityId avatar photo department",
     );
+  });
+
+  it("audits reservation check-in, checkout, and signed QR verification with the staff actor", async () => {
+    const reservationId = "507f1f77bcf86cd799439012";
+    const seatId = "507f1f77bcf86cd799439013";
+    const userId = "507f1f77bcf86cd799439011";
+    const checkedIn = {
+      _id: reservationId,
+      user: userId,
+      seat: { _id: seatId },
+      status: "active",
+      startTime: new Date("2026-10-23T07:00:00.000Z"),
+      endTime: new Date("2026-10-23T08:00:00.000Z"),
+      populate: vi.fn(),
+    };
+    const checkedOut = { ...checkedIn, status: "completed" };
+    mocks.reservation.findOneAndUpdate
+      .mockReturnValueOnce({ populate: vi.fn().mockResolvedValue(checkedIn) })
+      .mockReturnValueOnce({ populate: vi.fn().mockResolvedValue(checkedOut) });
+
+    await adminCheckinReservation(reservationId, "librarian-1");
+    await adminCheckoutReservation(reservationId, "librarian-1");
+    expect(mocks.reservationLog.create).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      user: userId,
+      reservation: reservationId,
+      seat: seatId,
+      action: "checkin",
+      admin: "librarian-1",
+    }));
+    expect(mocks.reservationLog.create).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      user: userId,
+      reservation: reservationId,
+      seat: seatId,
+      action: "checkout",
+      admin: "librarian-1",
+    }));
+
+    mocks.verifyQrTokenSignature.mockReturnValue(true);
+    mocks.reservation.findOne.mockReturnValue(query({
+      _id: reservationId,
+      user: { _id: userId },
+      seat: { _id: seatId },
+      startTime: new Date("2026-10-23T07:00:00.000Z"),
+      endTime: new Date("2026-10-23T08:00:00.000Z"),
+      status: "pending",
+    }));
+    await lookupReservationByQr("signed-seat-token", "librarian-1");
+    expect(mocks.reservationLog.create).toHaveBeenLastCalledWith(expect.objectContaining({
+      user: userId,
+      reservation: reservationId,
+      seat: seatId,
+      action: "qr_verify",
+      admin: "librarian-1",
+    }));
+  });
+
+  it("audits rejected seat QR verification attempts with the staff actor", async () => {
+    mocks.verifyQrTokenSignature.mockReturnValue(false);
+
+    await expect(lookupReservationByQr("invalid-seat-token", "librarian-2"))
+      .rejects.toMatchObject({ statusCode: 400 });
+
+    expect(mocks.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      action: "reservation_qr_verification_failed",
+      performedBy: "librarian-2",
+      details: { result: "rejected" },
+    }));
+    expect(JSON.stringify(mocks.auditLog.create.mock.calls)).not.toContain("invalid-seat-token");
   });
 
   it("searches user fields together with filters and normalizes verification without inferring it from an ID", async () => {

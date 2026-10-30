@@ -147,6 +147,7 @@ const examSchema = new mongoose.Schema(
 );
 
 examSchema.index({ classId: 1, status: 1 });
+examSchema.index({ classId: 1, createdAt: -1 });
 examSchema.index({ classId: 1, availableFrom: 1 });
 examSchema.index({ teacherId: 1 });
 examSchema.index({ status: 1 });

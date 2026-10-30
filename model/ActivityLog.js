@@ -24,5 +24,6 @@ const activityLogSchema = new mongoose.Schema(
 activityLogSchema.index({ user: 1, type: 1, refId: 1 }, { unique: true, sparse: true });
 // Efficient streak/daily-goal queries
 activityLogSchema.index({ user: 1, officialDate: 1 });
+activityLogSchema.index({ createdAt: -1 });
 
 export default mongoose.model('ActivityLog', activityLogSchema);

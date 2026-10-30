@@ -7,6 +7,7 @@ import { passwordService } from "./password.service.js";
 import { sendEmail } from "./emailService.js";
 import RefreshToken from "../model/RefreshToken.js";
 import User from "../model/User.js";
+import Librarian from "../model/Librarian.js";
 import { getCachedPermissions } from "../middleware/Rbac.js";
 import { getSocketEmitter } from "../socket/socketEmitter.js";
 import AppError from "../utils/AppError.js";
@@ -113,8 +114,27 @@ export const authService = {
   },
 
   // ─── Login ──────────────────────────────────────────────────────────────────
-  async login({ email, password, device, ip }) {
-    const user = await userRepository.findByEmail(email);
+  async login({ email, username, librarianId, password, device, ip }) {
+    const identifier = String(librarianId || username || email || "").trim();
+    const librarianIdentifier = identifier.toUpperCase().replace(/^L\s*(\d+)$/, "L $1");
+    const librarianIds = /^L \d+$/.test(librarianIdentifier)
+      ? [librarianIdentifier, librarianIdentifier.replace(/^L (\d+)$/, "L$1")]
+      : [librarianIdentifier];
+    const librarian = await Librarian.findOne({
+      $or: [
+        { librarianId: { $in: librarianIds } },
+        { username: identifier.toLowerCase() },
+        { email: identifier.toLowerCase() },
+      ],
+    }).lean();
+    const user = librarian
+      ? await User.findById(librarian.user).select("+password +refreshTokens")
+      : await User.findOne({
+        $or: [
+          { email: identifier.toLowerCase() },
+          { username: identifier.toLowerCase() },
+        ],
+      }).select("+password +refreshTokens");
 
     if (!user || user.provider !== "local") {
       throw new AppError("Invalid email or password.", 401);
@@ -123,7 +143,14 @@ export const authService = {
     const isPasswordCorrect = await passwordService.comparePassword(password, user.password);
     if (!isPasswordCorrect) throw new AppError("Invalid email or password.", 401);
 
-    if (!user.emailVerified) {
+    const librarianProfile = user.role === "librarian"
+      ? librarian || await Librarian.findOne({ user: user._id }).lean()
+      : null;
+    if (librarianProfile && librarianProfile.status !== "active") {
+      throw new AppError("Librarian account is inactive. Please contact an administrator.", 403);
+    }
+
+    if (user.role !== "librarian" && !user.emailVerified) {
       try {
         await verificationService.sendVerificationOTP(user._id, user.email, user.name);
       } catch (err) {
@@ -436,6 +463,9 @@ export const authService = {
       .select("name fullName username email avatar photo photoPublicId displayName phone department bio skills preferredLanguage role status provider isUniversityVerified universityVerified universityId lastLogin createdAt emailVerified isVerified")
       .lean();
     if (!user) throw new AppError("User not found.", 404);
+    const librarian = user.role === "librarian"
+      ? await Librarian.findOne({ user: user._id }).select("librarianId status").lean()
+      : null;
 
     // Gender lives only on Registry — look it up by the universityId
     // the user already claimed, rather than duplicating it onto User.
@@ -463,6 +493,7 @@ export const authService = {
       preferredLanguage: user.preferredLanguage,
       fullName: user.fullName || user.name,
       role: user.role,
+      librarianId: librarian?.librarianId || null,
       permissions: await getCachedPermissions(user.role),
       provider: user.provider,
       status: user.status,
@@ -523,6 +554,9 @@ export const authService = {
   },
 
   async _formatUser(user) {
+    const librarian = user.role === "librarian"
+      ? await Librarian.findOne({ user: user._id }).select("librarianId status").lean()
+      : null;
     return {
       id: user._id,
       name: user.name,
@@ -539,6 +573,7 @@ export const authService = {
       preferredLanguage: user.preferredLanguage,
       fullName: user.fullName || user.name,
       role: user.role,
+      librarianId: librarian?.librarianId || null,
       permissions: await getCachedPermissions(user.role),
       isVerified: user.emailVerified,
       isUniversityVerified: resolveUniversityVerification(user),

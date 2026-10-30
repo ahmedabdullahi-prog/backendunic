@@ -23,5 +23,6 @@ const bookViewSchema = new mongoose.Schema(
 // One row per user+book — repeat views just bump viewedAt (see controller upsert)
 bookViewSchema.index({ user: 1, book: 1 }, { unique: true });
 bookViewSchema.index({ user: 1, viewedAt: -1 });
+bookViewSchema.index({ viewedAt: -1 });
 
 export default mongoose.model("BookView", bookViewSchema);

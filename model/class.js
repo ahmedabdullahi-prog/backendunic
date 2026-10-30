@@ -79,5 +79,6 @@ const classSchema = new mongoose.Schema(
 );
 
 classSchema.index({ status: 1 });
+classSchema.index({ courseId: 1, semester: 1, academicYear: 1 });
 
 export default mongoose.model("Class", classSchema);

@@ -1,6 +1,8 @@
 import Borrow from "../model/Borrow.js";
 import Book from "../model/Book.js";
 import User from "../model/User.js";
+import Registry from "../model/Registry.js";
+import AuditLog from "../model/AuditLog.js";
 import { AppError } from "../utils/AppError.js";
 import { socketEmitter } from "../socket/socketEmitter.js";
 import { notifyBookReturned, notifyBookBorrowed, notifyBookExtended, notifyBookLost } from "../services/notificationService.js";
@@ -10,6 +12,42 @@ import { logActivity } from "../services/activityLogService.js";
 const broadcastToUser = () => { };
 const broadcastToAdmins = () => { };
 const SOCKET_EVENTS = { NOTIFICATION: "notification:new" };
+
+const recordBorrowAudit = async ({ userId, performedBy, action, details }) => {
+  try {
+    await AuditLog.create({ userId, performedBy, action, details });
+  } catch (error) {
+    console.error("[BorrowController] audit log failed:", error.message);
+  }
+};
+
+const getActiveStudentRegistry = async (user) => {
+  if (
+    !user ||
+    user.role !== "student" ||
+    user.status !== "active" ||
+    user.accountStatus !== "active" ||
+    user.isUniversityVerified !== true
+  ) {
+    return null;
+  }
+
+  const registry = await Registry.findOne({
+    claimedBy: user._id,
+    isClaimed: true,
+    role: "student",
+    status: "active",
+  }).select("_id universityId");
+  const universityId = String(user.universityId || "").trim().toUpperCase();
+  if (
+    !registry ||
+    (universityId &&
+      universityId !== String(registry.universityId || "").trim().toUpperCase())
+  ) {
+    return null;
+  }
+  return registry;
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helper — auto-mark overdue borrows
@@ -36,17 +74,20 @@ export const issueBook = async (req, res, next) => {
   try {
     const { bookId, borrowerId, dueDate, notes } = req.body;
 
-    // Validate book
-    const book = await Book.findById(bookId);
-    if (!book) return next(new AppError("Book not found", 404));
-    if (book.format === "ebook")
-      return next(new AppError("E-books cannot be borrowed physically", 400));
-    if (book.availableCopies <= 0)
-      return next(new AppError("No copies available", 400));
+    const parsedDueDate = new Date(dueDate);
+    if (!dueDate || Number.isNaN(parsedDueDate.getTime()) || parsedDueDate <= new Date()) {
+      throw new AppError("A valid future due date is required", 400);
+    }
 
-    // Validate borrower
-    const borrower = await User.findById(borrowerId).select("_id fullName name email role");
-    if (!borrower) return next(new AppError("Student not found", 404));
+    const borrower = await User.findById(borrowerId)
+      .select("_id fullName name email role status accountStatus isUniversityVerified universityId");
+    if (!borrower || borrower.role !== "student") {
+      throw new AppError("Student not found", 404);
+    }
+    const registry = await getActiveStudentRegistry(borrower);
+    if (!registry) {
+      throw new AppError("Student must have an active University Registry record", 403);
+    }
 
     // Check student doesn't already have this book active
     const existing = await Borrow.findOne({
@@ -54,24 +95,59 @@ export const issueBook = async (req, res, next) => {
       borrower: borrowerId,
       status: { $in: ["active", "overdue"] },
     });
-    if (existing)
-      return next(new AppError("Student already has an active borrow for this book", 400));
+    if (existing) {
+      throw new AppError("Student already has an active borrow for this book", 409);
+    }
 
-    // Create borrow
-    const borrow = await Borrow.create({
-      book: bookId,
-      borrower: borrowerId,
-      dueDate: new Date(dueDate),
-      issuedBy: req.user._id,
-      notes: notes || "",
+    const originalBook = await Book.findById(bookId).select("format status availableCopies");
+    if (!originalBook) throw new AppError("Book not found", 404);
+    if (originalBook.format === "ebook") {
+      throw new AppError("E-books cannot be borrowed physically", 400);
+    }
+    if (originalBook.status !== "active") {
+      throw new AppError("Book is not available for borrowing", 400);
+    }
+
+    const book = await Book.findOneAndUpdate(
+      {
+        _id: bookId,
+        format: { $in: ["physical", "both"] },
+        status: "active",
+        availableCopies: { $gt: 0 },
+      },
+      { $inc: { availableCopies: -1, borrowCount: 1 } },
+      { returnDocument: "after" }
+    );
+    if (!book) throw new AppError("No copies available", 409);
+
+    let borrow;
+    try {
+      borrow = await Borrow.create({
+        book: bookId,
+        borrower: borrowerId,
+        dueDate: parsedDueDate,
+        issuedBy: req.user._id,
+        activeBorrow: true,
+        notes: notes || "",
+      });
+    } catch (error) {
+      await Book.findByIdAndUpdate(bookId, {
+        $inc: { availableCopies: 1, borrowCount: -1 },
+      });
+      if (error.code === 11000) {
+        throw new AppError("Student already has an active borrow for this book", 409);
+      }
+      throw error;
+    }
+
+    await recordBorrowAudit({
+      userId: borrowerId,
+      performedBy: req.user._id,
+      action: "book_borrowed",
+      details: { borrowId: borrow._id, bookId, borrowerId, dueDate: parsedDueDate },
     });
 
     await logActivity(borrowerId, "borrow", borrow._id);
-
-    // Decrease available copies
-    book.availableCopies -= 1;
-    book.borrowCount = (book.borrowCount || 0) + 1;
-    await book.save();
 
     // Populate for response
     await borrow.populate([
@@ -110,26 +186,71 @@ export const issueBook = async (req, res, next) => {
 // ─────────────────────────────────────────────────────────────────────────────
 export const returnBook = async (req, res, next) => {
   try {
-    const borrow = await Borrow.findById(req.params.id).populate("book borrower");
-    if (!borrow) return next(new AppError("Borrow record not found", 404));
-    if (borrow.status === "returned")
-      return next(new AppError("This book has already been returned", 400));
-    if (borrow.status === "lost")
-      return next(new AppError("Cannot return a book marked as lost", 400));
+    const currentBorrow = await Borrow.findById(req.params.id).populate("book");
+    if (!currentBorrow) throw new AppError("Borrow record not found", 404);
+    if (currentBorrow.status === "returned") {
+      throw new AppError("This book has already been returned", 400);
+    }
+    if (currentBorrow.status === "lost") {
+      throw new AppError("Cannot return a book marked as lost", 400);
+    }
 
-    // Update borrow
-    borrow.status = "returned";
-    borrow.returnedAt = new Date();
-    await borrow.save();
-    await logActivity(borrow.borrower._id, "return", borrow._id);
+    const borrowerId = currentBorrow.borrower?._id ?? currentBorrow.borrower ?? null;
+    const bookId = currentBorrow.book?._id ?? currentBorrow.book ?? null;
+    const returnedAt = new Date();
+    const borrow = await Borrow.findOneAndUpdate(
+      {
+        _id: currentBorrow._id,
+        status: { $in: ["active", "overdue"] },
+      },
+      {
+        $set: {
+          status: "returned",
+          returnedAt,
+          returnedBy: req.user._id,
+          activeBorrow: false,
+        },
+      },
+      { returnDocument: "after" }
+    ).populate("book");
 
-    // Increase available copies
-    await Book.findByIdAndUpdate(borrow.book._id, { $inc: { availableCopies: 1 } });
+    if (!borrow) throw new AppError("This borrow is no longer active", 409);
 
-    // Notify student
-    await notifyBookReturned(borrow.borrower._id, {
-      bookTitle: borrow.book?.title,
+    if (bookId) {
+      await Book.findOneAndUpdate(
+        {
+          _id: bookId,
+          $expr: { $lt: ["$availableCopies", "$totalCopies"] },
+        },
+        { $inc: { availableCopies: 1 } }
+      );
+    }
+
+    await recordBorrowAudit({
+      userId: borrowerId,
+      performedBy: req.user._id,
+      action: "book_returned",
+      details: { borrowId: borrow._id, bookId, returnedAt },
     });
+
+    if (borrowerId) {
+      try {
+        await logActivity(borrowerId, "return", borrow._id);
+      } catch (error) {
+        console.error("[BorrowController] return activity log failed:", error.message);
+      }
+
+      try {
+        const borrower = await User.findById(borrowerId).select("_id");
+        if (borrower) {
+          await notifyBookReturned(borrowerId, {
+            bookTitle: borrow.book?.title,
+          });
+        }
+      } catch (error) {
+        console.error("[BorrowController] return notification failed:", error.message);
+      }
+    }
     
     broadcastToAdmins("borrow:returned", { borrowId: borrow._id });
 
@@ -166,6 +287,12 @@ export const extendDueDate = async (req, res, next) => {
     borrow.dueDate = newDate;
     borrow.status = "active"; // re-activate if was overdue
     await borrow.save();
+    await recordBorrowAudit({
+      userId: borrow.borrower._id,
+      performedBy: req.user._id,
+      action: "book_borrow_extended",
+      details: { borrowId: borrow._id, dueDate: newDate },
+    });
 
     await notifyBookExtended(borrow.borrower._id, {
       bookTitle: borrow.book.title,
@@ -187,15 +314,39 @@ export const extendDueDate = async (req, res, next) => {
 // ─────────────────────────────────────────────────────────────────────────────
 export const markLost = async (req, res, next) => {
   try {
-    const borrow = await Borrow.findById(req.params.id).populate("book borrower");
-    if (!borrow) return next(new AppError("Borrow record not found", 404));
-    if (borrow.status === "returned")
-      return next(new AppError("Cannot mark a returned book as lost", 400));
-    if (borrow.status === "lost")
-      return next(new AppError("Already marked as lost", 400));
+    const currentBorrow = await Borrow.findById(req.params.id).populate("book borrower");
+    if (!currentBorrow) throw new AppError("Borrow record not found", 404);
+    if (currentBorrow.status === "returned") {
+      throw new AppError("Cannot mark a returned book as lost", 400);
+    }
+    if (currentBorrow.status === "lost") {
+      throw new AppError("Already marked as lost", 400);
+    }
 
-    borrow.status = "lost";
-    await borrow.save();
+    const lostAt = new Date();
+    const borrow = await Borrow.findOneAndUpdate(
+      {
+        _id: currentBorrow._id,
+        status: { $in: ["active", "overdue"] },
+      },
+      {
+        $set: {
+          status: "lost",
+          lostAt,
+          lostBy: req.user._id,
+          activeBorrow: false,
+        },
+      },
+      { returnDocument: "after" }
+    ).populate("book borrower");
+    if (!borrow) throw new AppError("This borrow is no longer active", 409);
+
+    await recordBorrowAudit({
+      userId: borrow.borrower._id,
+      performedBy: req.user._id,
+      action: "book_marked_lost",
+      details: { borrowId: borrow._id, bookId: borrow.book._id, lostAt },
+    });
 
     await notifyBookLost(borrow.borrower._id, { bookTitle: borrow.book.title });
 
@@ -346,12 +497,34 @@ export const searchStudents = async (req, res, next) => {
     const regex = new RegExp(q.trim(), "i");
     const students = await User.find({
       role: "student",
+      status: "active",
+      accountStatus: "active",
+      isUniversityVerified: true,
       $or: [{ fullName: regex }, { name: regex }, { studentId: regex }, { email: regex }],
     })
       .select("_id fullName name email studentId avatar")
       .limit(10);
 
-    res.json({ success: true, data: students });
+    const registryRows = await Registry.find({
+      claimedBy: { $in: students.map((student) => student._id) },
+      isClaimed: true,
+      role: "student",
+      status: "active",
+    }).select("claimedBy universityId");
+    const activeRegistryIds = new Set(
+      registryRows
+        .filter((registry) => {
+          const student = students.find((row) => String(row._id) === String(registry.claimedBy));
+          const universityId = String(student?.universityId || "").trim().toUpperCase();
+          return !universityId ||
+            universityId === String(registry.universityId || "").trim().toUpperCase();
+        })
+        .map((registry) => String(registry.claimedBy))
+    );
+    res.json({
+      success: true,
+      data: students.filter((student) => activeRegistryIds.has(String(student._id))),
+    });
   } catch (err) {
     next(err);
   }

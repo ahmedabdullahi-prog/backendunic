@@ -28,7 +28,7 @@ const registrySchema = new mongoose.Schema(
 
     role: {
       type: String,
-      enum: ["student", "teacher"],
+      enum: ["student", "teacher", "librarian"],
       required: true,
     },
 
