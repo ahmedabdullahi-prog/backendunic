@@ -148,7 +148,8 @@ export const searchChatUsers = async (req, res) => {
       ...users.map((candidate) => candidate._id),
     ]);
     const currentInstitutionId = affiliations.get(String(req.user._id));
-    if (!currentInstitutionId) {
+    const isAdmin = req.user.role === "admin";
+    if (!currentInstitutionId && !isAdmin) {
       return res.status(403).json({
         success: false,
         message: "Verify your university affiliation before searching for people to message.",
@@ -156,7 +157,8 @@ export const searchChatUsers = async (req, res) => {
     }
 
     const sameUniversityUsers = users.filter((candidate) =>
-      affiliations.get(String(candidate._id)) === currentInstitutionId
+      Boolean(affiliations.get(String(candidate._id)))
+      && (isAdmin || affiliations.get(String(candidate._id)) === currentInstitutionId)
     );
     const privateKeys = sameUniversityUsers.map((candidate) =>
       privateKeyFor(req.user._id, candidate._id)
@@ -262,8 +264,10 @@ export const getOrCreatePrivate = async (req, res) => {
       }
     }
     if (!isPrivateConversationBetween(conversation, req.user._id, recipientId)
-      || !isParticipant(conversation, req.user._id)
-      || !(await hasSameUniversityParticipants(conversation))) {
+      || !isParticipant(conversation, req.user._id)) {
+      return res.status(403).json({ success: false, message: "Not a participant" });
+    }
+    if (!(await hasSameUniversityParticipants(conversation))) {
       return res.status(403).json({ success: false, message: "Chats are limited to your university" });
     }
     res.json({ success: true, conversation: await formatConversation(conversation, req.user._id) });

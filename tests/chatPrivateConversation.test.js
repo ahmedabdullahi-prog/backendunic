@@ -75,9 +75,9 @@ const makeResponse = () => ({
   }),
 });
 
-const makeRequest = (userId = OTHER_USER) => ({
+const makeRequest = (userId = OTHER_USER, role = "student") => ({
   params: { userId },
-  user: { _id: CURRENT_USER },
+  user: { _id: CURRENT_USER, role },
 });
 
 const configureUsers = (privacyPrefs = { allowMessagesFrom: "groups" }) => {
@@ -233,16 +233,16 @@ describe("private conversation creation", () => {
     expect(mocks.conversationCreate).not.toHaveBeenCalled();
   });
 
-  it("does not return a conversation whose key points at different participants", async () => {
+  it("does not let an admin open a conversation they are not a participant in", async () => {
     mocks.conversationFindOne.mockResolvedValue({
       ...existingConversation,
       participants: [{ user: CURRENT_USER }, { user: OTHER_PARTICIPANT }],
     });
     const response = makeResponse();
 
-    await getOrCreatePrivate(makeRequest(), response);
+    await getOrCreatePrivate(makeRequest(OTHER_USER, "admin"), response);
 
     expect(response.statusCode).toBe(403);
-    expect(response.body.message).toBe("Chats are limited to your university");
+    expect(response.body.message).toBe("Not a participant");
   });
 });

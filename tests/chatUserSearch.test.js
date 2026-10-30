@@ -116,6 +116,37 @@ describe("private chat user search", () => {
     expect(mocks.groupExists).not.toHaveBeenCalled();
   });
 
+  it("allows admins to search verified Registry users without a student affiliation", async () => {
+    mocks.userFind.mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([{
+        _id: OTHER_USER,
+        name: "Ari",
+        role: "student",
+        privacyPrefs: { allowMessagesFrom: "nobody" },
+      }]),
+    });
+    mocks.resolveAffiliations.mockResolvedValue(new Map([
+      [CURRENT_USER, null],
+      [OTHER_USER, "UNISO"],
+    ]));
+    const response = makeResponse();
+
+    await searchChatUsers({
+      query: { q: "Ari" },
+      user: { _id: CURRENT_USER, role: "admin" },
+    }, response);
+
+    expect(response.statusCode).toBeUndefined();
+    expect(response.body.users).toHaveLength(1);
+    expect(response.body.users[0]).toMatchObject({
+      _id: OTHER_USER,
+      name: "Ari",
+      canMessage: false,
+    });
+  });
+
   it("escapes regex input and only searches permitted same-university profile fields", async () => {
     const response = makeResponse();
     await searchChatUsers({

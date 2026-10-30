@@ -19,7 +19,7 @@ const { hasSameUniversityUsers, resolveCanonicalUniversityIds } = await import(
 const STUDENT_ID = "507f191e810c19729de860ea";
 const OTHER_STUDENT_ID = "507f1f77bcf86cd799439011";
 const TEACHER_ID = "507f1f77bcf86cd799439012";
-const STAFF_ID = "507f1f77bcf86cd799439013";
+const ADMIN_ID = "507f1f77bcf86cd799439013";
 
 const makeQuery = (result) => ({
   select: vi.fn().mockReturnThis(),
@@ -33,18 +33,24 @@ const configureRecords = ({ users = [], registries = [], students = [], teachers
   mocks.teacherFind.mockReturnValue(makeQuery(teachers));
 };
 
-const registryFor = (userId, universityId, institutionId = "UNISO", extra = {}) => ({
+const registryFor = (
+  userId,
+  universityId,
+  institutionId = "UNISO",
+  role = "student",
+  extra = {}
+) => ({
   _id: `registry-${userId}`,
   universityId,
   institutionId,
-  role: "student",
+  role,
   status: "active",
   isClaimed: true,
   claimedBy: userId,
   ...extra,
 });
 
-describe("canonical chat university affiliation", () => {
+describe("chat university affiliation from the Registry collection", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     configureRecords();
@@ -55,41 +61,43 @@ describe("canonical chat university affiliation", () => {
     ["student to teacher", "student", "teacher"],
     ["teacher to student", "teacher", "student"],
     ["teacher to teacher", "teacher", "teacher"],
-  ])("allows %s using the same institution, not equal student IDs", async (_label, firstRole, secondRole) => {
+  ])("allows %s using the canonical institution ID", async (_label, firstRole, secondRole) => {
     const firstId = firstRole === "student" ? STUDENT_ID : TEACHER_ID;
-    const secondId = secondRole === "student" ? OTHER_STUDENT_ID : STAFF_ID;
+    const secondId = secondRole === "student" ? OTHER_STUDENT_ID : ADMIN_ID;
     configureRecords({
       users: [
-        { _id: firstId, role: firstRole, universityId: `ID-${firstId}`, isUniversityVerified: true },
-        { _id: secondId, role: secondRole, universityId: `ID-${secondId}`, isUniversityVerified: true },
+        { _id: firstId, role: firstRole },
+        { _id: secondId, role: secondRole },
       ],
       registries: [
-        registryFor(firstId, `ID-${firstId}`, "UNISO", { role: firstRole }),
-        registryFor(secondId, `ID-${secondId}`, "UNISO", { role: secondRole }),
+        registryFor(firstId, `ID-${firstId}`, "UNISO", firstRole),
+        registryFor(secondId, `ID-${secondId}`, "UNISO", secondRole),
       ],
     });
 
     await expect(hasSameUniversityUsers([firstId, secondId])).resolves.toBe(true);
   });
 
-  it("resolves legacy verified user IDs through their claimed registry rows", async () => {
+  it("uses a verified Registry claim without requiring user university fields", async () => {
     configureRecords({
-      users: [
-        { _id: STUDENT_ID, universityId: " cs-001 ", isUniversityVerified: true },
-        { _id: OTHER_STUDENT_ID, universityId: "CS-002", isUniversityVerified: true },
-      ],
-      registries: [
-        registryFor(STUDENT_ID, "CS-001", undefined, { claimedBy: null }),
-        registryFor(OTHER_STUDENT_ID, "CS-002", undefined, { claimedBy: null }),
-      ],
+      users: [{ _id: STUDENT_ID, role: "student" }],
+      registries: [registryFor(STUDENT_ID, "CS-001")],
     });
 
-    await expect(hasSameUniversityUsers([STUDENT_ID, OTHER_STUDENT_ID])).resolves.toBe(true);
+    await expect(resolveCanonicalUniversityIds([STUDENT_ID]))
+      .resolves.toEqual(new Map([[STUDENT_ID, "UNISO"]]));
+    expect(mocks.userFind.mock.results[0].value.select)
+      .toHaveBeenCalledWith("_id role registryId registryModel");
   });
 
-  it("uses a linked academic record when a legacy user has no university ID", async () => {
+  it("uses linked academic and Registry records when the user has no university ID", async () => {
     configureRecords({
-      users: [{ _id: STUDENT_ID, registryId: "student-record-1", registryModel: "UniversityStudent" }],
+      users: [{
+        _id: STUDENT_ID,
+        role: "student",
+        registryId: "student-record-1",
+        registryModel: "UniversityStudent",
+      }],
       students: [{
         _id: "student-record-1",
         userId: STUDENT_ID,
@@ -98,6 +106,8 @@ describe("canonical chat university affiliation", () => {
       registries: [{
         _id: "registry-student",
         universityId: "CS-001",
+        institutionId: "UNISO",
+        role: "student",
         status: "active",
         isClaimed: true,
         claimedBy: null,
@@ -108,43 +118,95 @@ describe("canonical chat university affiliation", () => {
       .resolves.toEqual(new Map([[STUDENT_ID, "UNISO"]]));
   });
 
-  it("allows authorized university staff with a claimed registry affiliation", async () => {
+  it("allows an authenticated admin to use chat without a student registry record", async () => {
     configureRecords({
-      users: [{ _id: STAFF_ID, role: "admin", registryId: "teacher-record-1" }],
-      teachers: [{
-        _id: "teacher-record-1",
-        userId: STAFF_ID,
-        registryId: "registry-staff",
-      }],
-      registries: [{
-        _id: "registry-staff",
-        universityId: "STAFF-001",
-        status: "active",
-        isClaimed: true,
-        claimedBy: STAFF_ID,
+      users: [
+        { _id: ADMIN_ID, role: "admin" },
+        { _id: STUDENT_ID, role: "student" },
+      ],
+      registries: [registryFor(STUDENT_ID, "CS-001")],
+    });
+
+    await expect(hasSameUniversityUsers([ADMIN_ID, STUDENT_ID])).resolves.toBe(true);
+  });
+
+  it("does not grant admins access to a conversation unless they are a participant", async () => {
+    configureRecords({
+      users: [
+        { _id: ADMIN_ID, role: "admin" },
+        { _id: STUDENT_ID, role: "student" },
+        { _id: OTHER_STUDENT_ID, role: "student" },
+      ],
+      registries: [
+        registryFor(STUDENT_ID, "CS-001"),
+        registryFor(OTHER_STUDENT_ID, "CS-002", "OTHER-UNIVERSITY"),
+      ],
+    });
+
+    await expect(hasSameUniversityUsers([ADMIN_ID, STUDENT_ID, OTHER_STUDENT_ID]))
+      .resolves.toBe(false);
+  });
+
+  it("denies an unclaimed Registry record", async () => {
+    configureRecords({
+      users: [{ _id: STUDENT_ID, role: "student" }],
+      registries: [registryFor(STUDENT_ID, "CS-001", "UNISO", "student", {
+        isClaimed: false,
+        claimedBy: null,
+      })],
+    });
+
+    await expect(hasSameUniversityUsers([STUDENT_ID])).resolves.toBe(false);
+  });
+
+  it("denies a user without a Registry record even if Users contains legacy university fields", async () => {
+    configureRecords({
+      users: [{
+        _id: STUDENT_ID,
+        role: "student",
+        universityId: "CS-001",
+        isUniversityVerified: true,
       }],
     });
 
-    await expect(hasSameUniversityUsers([STAFF_ID])).resolves.toBe(true);
+    await expect(hasSameUniversityUsers([STUDENT_ID])).resolves.toBe(false);
   });
 
-  it("denies users with missing IDs and no verified registry relationship", async () => {
+  it("denies duplicate Registry records instead of selecting an arbitrary affiliation", async () => {
+    configureRecords({
+      users: [{ _id: STUDENT_ID, role: "student" }],
+      registries: [
+        registryFor(STUDENT_ID, "CS-001"),
+        { ...registryFor(STUDENT_ID, "CS-001"), _id: "registry-duplicate" },
+      ],
+    });
+
+    await expect(hasSameUniversityUsers([STUDENT_ID])).resolves.toBe(false);
+  });
+
+  it("denies missing institution IDs, inactive records, and records claimed by another user", async () => {
     configureRecords({
       users: [
         { _id: STUDENT_ID, role: "student" },
-        { _id: OTHER_STUDENT_ID, role: "student", universityId: "CS-002" },
+        { _id: OTHER_STUDENT_ID, role: "student" },
       ],
-      registries: [registryFor(OTHER_STUDENT_ID, "CS-002")],
+      registries: [
+        registryFor(STUDENT_ID, "CS-001", "", "student"),
+        registryFor(OTHER_STUDENT_ID, "CS-002", "UNISO", "student", {
+          status: "inactive",
+          claimedBy: ADMIN_ID,
+        }),
+      ],
     });
 
     await expect(hasSameUniversityUsers([STUDENT_ID, OTHER_STUDENT_ID])).resolves.toBe(false);
   });
 
-  it("denies records from different canonical institutions", async () => {
+  it("denies cross-institution chats and unknown user IDs", async () => {
     configureRecords({
       users: [
-        { _id: STUDENT_ID, universityId: "CS-001", isUniversityVerified: true },
-        { _id: OTHER_STUDENT_ID, universityId: "CS-002", isUniversityVerified: true },
+        { _id: STUDENT_ID, role: "student" },
+        { _id: OTHER_STUDENT_ID, role: "student" },
       ],
       registries: [
         registryFor(STUDENT_ID, "CS-001", "UNISO"),
@@ -153,35 +215,6 @@ describe("canonical chat university affiliation", () => {
     });
 
     await expect(hasSameUniversityUsers([STUDENT_ID, OTHER_STUDENT_ID])).resolves.toBe(false);
-  });
-
-  it("does not grant administrators an affiliation without a verified registry link", async () => {
-    configureRecords({
-      users: [{ _id: STAFF_ID, role: "admin", universityId: "STAFF-001" }],
-      registries: [registryFor(STAFF_ID, "STAFF-001", "UNISO", {
-        isClaimed: false,
-        claimedBy: null,
-      })],
-    });
-
-    await expect(hasSameUniversityUsers([STAFF_ID])).resolves.toBe(false);
-  });
-
-  it("denies inactive, unclaimed records and registry links owned by another user", async () => {
-    configureRecords({
-      users: [
-        { _id: STUDENT_ID, universityId: "CS-001", isUniversityVerified: true },
-        { _id: OTHER_STUDENT_ID, universityId: "CS-002", isUniversityVerified: true },
-      ],
-      registries: [
-        registryFor(STUDENT_ID, "CS-001", "UNISO", { status: "inactive" }),
-        registryFor(OTHER_STUDENT_ID, "CS-002", "UNISO", {
-          isClaimed: false,
-          claimedBy: STAFF_ID,
-        }),
-      ],
-    });
-
-    await expect(hasSameUniversityUsers([STUDENT_ID, OTHER_STUDENT_ID])).resolves.toBe(false);
+    await expect(hasSameUniversityUsers([STUDENT_ID, "unknown-user"])).resolves.toBe(false);
   });
 });
