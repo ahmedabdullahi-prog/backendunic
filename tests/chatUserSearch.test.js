@@ -20,6 +20,12 @@ vi.mock("../model/SemesterGroup.js", () => ({
 vi.mock("../services/OnlineUser.js", () => ({
   getOnlineUsersList: mocks.onlineUsers,
 }));
+vi.mock("../services/chatUniversity.js", () => ({
+  hasSameUniversityUsers: vi.fn().mockResolvedValue(true),
+  resolveCanonicalUniversityIds: vi.fn(async (userIds) =>
+    new Map(userIds.map((userId) => [String(userId), "UNISO"]))
+  ),
+}));
 vi.mock("../model/Conversation.js", () => ({ default: { find: mocks.conversationFind } }));
 vi.mock("../model/ChatMessage.js", () => ({ default: {} }));
 vi.mock("../socket/socketEmitter.js", () => ({ socketEmitter: {} }));
@@ -93,9 +99,9 @@ describe("private chat user search", () => {
     const query = mocks.userFind.mock.calls[0][0];
     expect(query).toMatchObject({
       _id: { $ne: CURRENT_USER },
-      universityId: "UNI-1",
       status: "active",
     });
+    expect(query).not.toHaveProperty("universityId");
     expect(query.$or).toEqual([
       { name: { $regex: "A\\.\\*", $options: "i" } },
       { fullName: { $regex: "A\\.\\*", $options: "i" } },

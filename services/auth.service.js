@@ -16,6 +16,7 @@ import {
   normalizeGoogleCredentialInput,
   resolveGoogleClientIds,
 } from "../utils/googleAuthConfig.js";
+import { normalizeUsername } from "../utils/username.js";
 
 const hashToken = (token) =>
   crypto.createHash("sha256").update(token).digest("hex");
@@ -28,9 +29,14 @@ const isGoogleEmailVerified = (value) => {
 
 export const authService = {
   // ─── Register ──────────────────────────────────────────────────────────────
-  async register({ name, email, password, device }) {
+  async register({ name, username, email, password, device }) {
     const existing = await userRepository.findByEmail(email);
     if (existing) throw new AppError("An account with this email already exists.", 400);
+
+    const normalizedUsername = normalizeUsername(username) || undefined;
+    if (normalizedUsername && await User.findOne({ username: normalizedUsername })) {
+      throw new AppError("That username is already in use.", 409);
+    }
 
     if (!passwordService.validateStrength(password)) {
       throw new AppError(
@@ -41,17 +47,26 @@ export const authService = {
 
     const deviceEntry = this._buildDeviceEntry(device);
 
-    const user = await userRepository.create({
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      password,
-      role: "guest",
-      isVerified: false,
-      isUniversityVerified: false,
-      provider: "local",
-      status: "active",
-      devices: deviceEntry ? [deviceEntry] : [],
-    });
+    let user;
+    try {
+      user = await userRepository.create({
+        name: name.trim(),
+        username: normalizedUsername,
+        email: email.trim().toLowerCase(),
+        password,
+        role: "guest",
+        isVerified: false,
+        isUniversityVerified: false,
+        provider: "local",
+        status: "active",
+        devices: deviceEntry ? [deviceEntry] : [],
+      });
+    } catch (error) {
+      if (error.code === 11000 && (error.keyPattern?.username || error.keyValue?.username)) {
+        throw new AppError("That username is already in use.", 409);
+      }
+      throw error;
+    }
 
     await verificationService.sendVerificationOTP(user._id, user.email, user.name);
     const socketEmitter = getSocketEmitter();
@@ -418,7 +433,7 @@ export const authService = {
   // ─── Get Profile ────────────────────────────────────────────────────────────
   async me(userId) {
     const user = await User.findById(userId)
-      .select("name fullName email avatar photo photoPublicId displayName phone department bio skills preferredLanguage role status provider isUniversityVerified universityVerified universityId lastLogin createdAt emailVerified isVerified")
+      .select("name fullName username email avatar photo photoPublicId displayName phone department bio skills preferredLanguage role status provider isUniversityVerified universityVerified universityId lastLogin createdAt emailVerified isVerified")
       .lean();
     if (!user) throw new AppError("User not found.", 404);
 
@@ -440,6 +455,7 @@ export const authService = {
       photo: user.photo,
       photoPublicId: user.photoPublicId,
       displayName: user.displayName,
+      username: user.username,
       phone: user.phone,
       department: user.department,
       bio: user.bio,
@@ -515,6 +531,7 @@ export const authService = {
       photo: user.photo,
       photoPublicId: user.photoPublicId,
       displayName: user.displayName,
+      username: user.username,
       phone: user.phone,
       department: user.department,
       bio: user.bio,

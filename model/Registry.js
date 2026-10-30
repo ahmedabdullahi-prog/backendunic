@@ -3,6 +3,15 @@ import bcrypt from "bcryptjs";
 
 const registrySchema = new mongoose.Schema(
   {
+    institutionId: {
+      type: String,
+      required: true,
+      default: "UNISO",
+      uppercase: true,
+      trim: true,
+      index: true,
+    },
+
     universityId: {
       type: String,
       required: true,

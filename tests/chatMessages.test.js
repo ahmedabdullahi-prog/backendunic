@@ -32,6 +32,10 @@ vi.mock("../services/communityHelpers.js", () => ({
 vi.mock("../services/notificationService.js", () => ({
   notifyNewChatMessage: mocks.notifyNewChatMessage,
 }));
+vi.mock("../services/chatUniversity.js", () => ({
+  hasSameUniversityUsers: vi.fn().mockResolvedValue(true),
+  resolveCanonicalUniversityIds: vi.fn(),
+}));
 
 const { sendMessage, getMessages } = await import("../controller/ChatController.js");
 

@@ -22,6 +22,10 @@ vi.mock("../socket/socketEmitter.js", () => ({ socketEmitter: {} }));
 vi.mock("../services/communityHelpers.js", () => ({ enrichAuthor: vi.fn() }));
 vi.mock("../services/notificationService.js", () => ({ notifyNewChatMessage: vi.fn() }));
 vi.mock("../services/OnlineUser.js", () => ({ getOnlineUsersList: vi.fn(() => []) }));
+vi.mock("../services/chatUniversity.js", () => ({
+  hasSameUniversityUsers: vi.fn().mockResolvedValue(true),
+  resolveCanonicalUniversityIds: vi.fn(),
+}));
 vi.mock("../utils/cloudinaryFiles.js", () => ({
   deleteCloudinaryResource: vi.fn(),
   getSignedEbookUrl: mocks.signedUrl,

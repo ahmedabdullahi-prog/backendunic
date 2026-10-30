@@ -1,6 +1,7 @@
 import User from "../model/User.js";
 import fs from "fs";
 import { deleteCloudinaryResource } from "../utils/cloudinaryFiles.js";
+import { isValidUsername, normalizeUsername } from "../utils/username.js";
 
 // NOTE: this assumes your User schema is extended with:
 //   bio: { type: String, maxlength: 280, default: "" },
@@ -18,7 +19,7 @@ import { deleteCloudinaryResource } from "../utils/cloudinaryFiles.js";
 //   }
 // Add these fields to your User model before wiring this controller in.
 
-const SETTINGS_SELECT = "bio skills notificationPrefs privacyPrefs";
+const SETTINGS_SELECT = "bio skills username notificationPrefs privacyPrefs";
 
 export const getSettings = async (req, res) => {
   try {
@@ -30,6 +31,7 @@ export const getSettings = async (req, res) => {
       settings: {
         bio: user.bio ?? "",
         skills: user.skills ?? [],
+        username: user.username ?? null,
         notifications: user.notificationPrefs ?? {},
         privacy: user.privacyPrefs ?? {},
       },
@@ -42,6 +44,28 @@ export const getSettings = async (req, res) => {
 export const updateProfileSettings = async (req, res) => {
   try {
     const update = {};
+    if (req.body.username !== undefined) {
+      if (typeof req.body.username !== "string") {
+        return res.status(400).json({ success: false, message: "Username must be text." });
+      }
+      const username = normalizeUsername(req.body.username);
+      if (username && !isValidUsername(username)) {
+        return res.status(400).json({
+          success: false,
+          message: "Username must be 2–40 letters, numbers, periods, or underscores.",
+        });
+      }
+      if (username) {
+        const conflict = await User.findOne({
+          username,
+          _id: { $ne: req.user._id },
+        }).select("_id").lean();
+        if (conflict) {
+          return res.status(409).json({ success: false, message: "That username is already in use." });
+        }
+      }
+      update.username = username || null;
+    }
     if (req.body.displayName !== undefined) update.displayName = req.body.displayName.trim();
     if (req.body.name !== undefined) update.name = req.body.name.trim();
     if (req.body.phone !== undefined) update.phone = req.body.phone.trim();
@@ -77,12 +101,15 @@ export const updateProfileSettings = async (req, res) => {
     }
 
     const user = await User.findByIdAndUpdate(req.user._id, update, { returnDocument: "after" })
-      .select("name email phone displayName avatar photo photoPublicId role department universityId studentId semester bio skills preferredLanguage isUniversityVerified universityVerified provider googleId");
+      .select("name email phone displayName username avatar photo photoPublicId role department universityId studentId semester bio skills preferredLanguage isUniversityVerified universityVerified provider googleId");
 
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
 
     res.json({ success: true, user });
   } catch (err) {
+    if (err.code === 11000 && (err.keyPattern?.username || err.keyValue?.username)) {
+      return res.status(409).json({ success: false, message: "That username is already in use." });
+    }
     res.status(500).json({ success: false, message: "Failed to update profile", error: err.message });
   }
 };

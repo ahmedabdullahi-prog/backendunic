@@ -23,6 +23,10 @@ vi.mock("../model/Conversation.js", () => ({
 }));
 vi.mock("../model/Group.js", () => ({ default: { exists: mocks.groupExists } }));
 vi.mock("../model/SemesterGroup.js", () => ({ default: { exists: mocks.semesterGroupExists } }));
+vi.mock("../services/chatUniversity.js", () => ({
+  hasSameUniversityUsers: vi.fn().mockResolvedValue(true),
+  resolveCanonicalUniversityIds: vi.fn(),
+}));
 vi.mock("../services/OnlineUser.js", () => ({ getOnlineUsersList: mocks.onlineUsers }));
 vi.mock("../socket/socketEmitter.js", () => ({ socketEmitter: {} }));
 vi.mock("../services/communityHelpers.js", () => ({
@@ -141,6 +145,23 @@ describe("private conversation creation", () => {
 
     expect(response.statusCode).toBe(403);
     expect(mocks.conversationCreate).not.toHaveBeenCalled();
+  });
+
+  it("creates a private conversation for users in the same canonical institution when policy allows it", async () => {
+    mocks.groupExists.mockResolvedValue(true);
+    const response = makeResponse();
+
+    await getOrCreatePrivate(makeRequest(), response);
+
+    expect(mocks.conversationCreate).toHaveBeenCalledWith(expect.objectContaining({
+      type: "private",
+      privateKey: PRIVATE_KEY,
+      participants: [{ user: CURRENT_USER }, { user: OTHER_USER }],
+    }));
+    expect(response.body).toMatchObject({
+      success: true,
+      conversation: { _id: CONVERSATION_ID },
+    });
   });
 
   it("recovers a concurrent create through the unique private key", async () => {

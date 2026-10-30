@@ -4,6 +4,7 @@ import ChatMessage from "../model/ChatMessage.js";
 import User from "../model/User.js";
 import Group from "../model/Group.js";
 import SemesterGroup from "../model/SemesterGroup.js";
+import { hasSameUniversityUsers, resolveCanonicalUniversityIds } from "../services/chatUniversity.js";
 import { socketEmitter } from "../socket/socketEmitter.js";
 import { enrichAuthor } from "../services/communityHelpers.js";
 import { notifyNewChatMessage } from "../services/notificationService.js";
@@ -23,14 +24,8 @@ const privateKeyFor = (first, second) =>
 const isParticipant = (conversation, userId) =>
   conversation.participants.some((participant) => String(participant.user) === String(userId));
 
-const hasSameUniversityParticipants = async (conversation) => {
-  const ids = [...new Set((conversation.participants ?? []).map((participant) => String(participant.user)))];
-  if (!ids.length) return false;
-  const users = await User.find({ _id: { $in: ids } }).select("_id universityId").lean();
-  if (users.length !== ids.length) return false;
-  const universities = new Set(users.map((user) => String(user.universityId ?? "").trim().toUpperCase()));
-  return !universities.has("") && universities.size === 1;
-};
+const hasSameUniversityParticipants = (conversation) =>
+  hasSameUniversityUsers((conversation.participants ?? []).map((participant) => participant.user));
 
 const hasSharedGroup = async (firstUserId, secondUserId) => {
   const members = { "members.user": { $all: [firstUserId, secondUserId] } };
@@ -126,7 +121,6 @@ export const searchChatUsers = async (req, res) => {
 
     const users = await User.find({
       _id: { $ne: req.user._id },
-      universityId: req.user.universityId,
       status: "active",
       deletedAt: { $exists: false },
       $or: [
@@ -138,18 +132,50 @@ export const searchChatUsers = async (req, res) => {
       ],
     })
       .select("name fullName displayName username photo avatar role department privacyPrefs")
-      .limit(20)
+      .limit(100)
       .lean();
 
-    const privateKeys = users.map((candidate) => privateKeyFor(req.user._id, candidate._id));
+    const affiliations = await resolveCanonicalUniversityIds([
+      req.user._id,
+      ...users.map((candidate) => candidate._id),
+    ]);
+    const currentInstitutionId = affiliations.get(String(req.user._id));
+    if (!currentInstitutionId) {
+      return res.status(403).json({
+        success: false,
+        message: "Verify your university affiliation before searching for people to message.",
+      });
+    }
+
+    const sameUniversityUsers = users.filter((candidate) =>
+      affiliations.get(String(candidate._id)) === currentInstitutionId
+    );
+    const privateKeys = sameUniversityUsers.map((candidate) =>
+      privateKeyFor(req.user._id, candidate._id)
+    );
     const existingConversations = privateKeys.length
-      ? await Conversation.find({ type: "private", privateKey: { $in: privateKeys } })
-        .select("privateKey")
+      ? await Conversation.find({
+        type: "private",
+        "participants.user": req.user._id,
+        $or: [
+          { privateKey: { $in: privateKeys } },
+          { privateKey: { $exists: false } },
+          { privateKey: null },
+        ],
+      })
+        .select("privateKey participants")
         .lean()
       : [];
-    const existingPrivateKeys = new Set(existingConversations.map(({ privateKey }) => privateKey));
+    const existingPrivateKeys = new Set(existingConversations.flatMap((conversation) => {
+      if (conversation.privateKey) return [conversation.privateKey];
+      const participantIds = (conversation.participants ?? []).map((participant) =>
+        String(participant.user)
+      );
+      if (participantIds.length !== 2 || !participantIds.includes(String(req.user._id))) return [];
+      return [privateKeyFor(participantIds[0], participantIds[1])];
+    }));
     const onlineUsers = new Set(getOnlineUsersList().map(String));
-    const results = await Promise.all(users.map(async (candidate) => ({
+    const results = await Promise.all(sameUniversityUsers.slice(0, 20).map(async (candidate) => ({
       _id: candidate._id,
       name: candidate.name,
       fullName: candidate.fullName || candidate.name,
@@ -196,6 +222,22 @@ export const getOrCreatePrivate = async (req, res) => {
         success: false,
         message: "You can only message people in your groups, and this user may have disabled new messages.",
       });
+    }
+    if (!conversation) {
+      conversation = await Conversation.findOne({
+        type: "private",
+        "participants.user": { $all: [req.user._id, recipientId] },
+        $expr: { $eq: [{ $size: "$participants" }, 2] },
+      });
+      if (conversation) {
+        conversation.privateKey = key;
+        try {
+          await conversation.save();
+        } catch (err) {
+          if (err.code !== 11000) throw err;
+          conversation = await Conversation.findOne({ privateKey: key });
+        }
+      }
     }
     if (!conversation) {
       try {

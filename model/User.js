@@ -160,4 +160,9 @@ userSchema.pre("save", async function () {
   }
 });
 
+userSchema.index(
+  { username: 1 },
+  { unique: true, partialFilterExpression: { username: { $type: "string" } } }
+);
+
 export default mongoose.model("User", userSchema);

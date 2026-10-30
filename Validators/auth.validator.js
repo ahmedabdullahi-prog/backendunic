@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidUsername, normalizeUsername } from "../utils/username.js";
 
 // Password strength regex: minimum 8 characters, at least 1 uppercase, 1 lowercase, 1 number, 1 special character
 const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&#])[A-Za-z\d@$!%*?&#]{8,}$/;
@@ -12,6 +13,10 @@ const strongPassword = z.string()
 
 export const registerSchema = z.object({
   name: z.string().trim().min(1, "Name is required"),
+  username: z.string().trim().max(41).optional().refine(
+    (value) => !value || isValidUsername(normalizeUsername(value)),
+    "Username must be 2–40 letters, numbers, periods, or underscores."
+  ),
   email: z.string().trim().email("Invalid email address"),
   password: strongPassword,
   confirmPassword: z.string().optional(),
