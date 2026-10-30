@@ -5,17 +5,21 @@ const {
   submissionFindOne,
   submissionFindOneAndUpdate,
   launchTokenFindOne,
+  launchTokenFindOneAndUpdate,
   studentFindById,
   assertStudentCanAccessExam,
   syncSingleExamStatus,
+  assertSebIfRequired,
 } = vi.hoisted(() => ({
   examFindById: vi.fn(),
   submissionFindOne: vi.fn(),
   submissionFindOneAndUpdate: vi.fn(),
   launchTokenFindOne: vi.fn(),
+  launchTokenFindOneAndUpdate: vi.fn(),
   studentFindById: vi.fn(),
   assertStudentCanAccessExam: vi.fn(),
   syncSingleExamStatus: vi.fn(),
+  assertSebIfRequired: vi.fn(),
 }));
 
 vi.mock("../model/Exam.js", () => ({ default: { findById: examFindById } }));
@@ -33,7 +37,7 @@ vi.mock("../model/class.js", () => ({ default: { findById: vi.fn() } }));
 vi.mock("../model/ExamLaunchToken.js", () => ({
   default: {
     findOne: launchTokenFindOne,
-    findOneAndUpdate: vi.fn(),
+    findOneAndUpdate: launchTokenFindOneAndUpdate,
     create: vi.fn(),
   },
 }));
@@ -48,6 +52,7 @@ vi.mock("../services/examSessionStatus.service.js", () => ({
   getStudentExamSessionStatus: vi.fn(),
 }));
 vi.mock("../utils/Sebconfig.js", () => ({ buildSebPlist: vi.fn() }));
+vi.mock("../utils/sebCheck.js", () => ({ assertSebIfRequired }));
 
 const { startExamSession, autosaveExam } = await import("../controller/ExamController.js");
 const examId = "507f1f77bcf86cd799439011";
@@ -99,7 +104,8 @@ const invokeAutosave = (body = { answers: [], clientRevision: 1 }) => new Promis
 
 describe("browser exam session creation", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
+    activeExam.security.sebRequired = false;
     examFindById.mockReturnValue({
       select: vi.fn().mockReturnThis(),
       populate: vi.fn().mockResolvedValue(activeExam),
@@ -109,6 +115,7 @@ describe("browser exam session creation", () => {
       lean: vi.fn().mockResolvedValue({ name: "Student", universityId: "U-1" }),
     });
     assertStudentCanAccessExam.mockResolvedValue(undefined);
+    assertSebIfRequired.mockResolvedValue(null);
     syncSingleExamStatus.mockResolvedValue(undefined);
     submissionFindOne.mockResolvedValue(null);
     submissionFindOneAndUpdate.mockResolvedValue(activeSubmission);
@@ -146,6 +153,49 @@ describe("browser exam session creation", () => {
     expect(recovered.data.submissionId).toBe("submission-1");
     expect(submissionFindOneAndUpdate).toHaveBeenCalledOnce();
     expect(submissionFindOne).toHaveBeenCalledTimes(2);
+  });
+
+  it("binds an SEB launch key to the newly created authenticated attempt", async () => {
+    const sebLaunch = {
+      _id: "seb-launch-token-id",
+      sebConfigKey: "a".repeat(64),
+    };
+    activeExam.security.sebRequired = true;
+    assertSebIfRequired.mockResolvedValueOnce(sebLaunch);
+    submissionFindOneAndUpdate
+      .mockResolvedValueOnce(activeSubmission)
+      .mockResolvedValueOnce({
+        ...activeSubmission,
+        sebConfigKey: sebLaunch.sebConfigKey,
+        sebLaunchTokenId: sebLaunch._id,
+      });
+    launchTokenFindOneAndUpdate.mockResolvedValueOnce({ _id: sebLaunch._id });
+    const result = await invoke();
+
+    expect(result.data.submissionId).toBe("submission-1");
+    expect(submissionFindOneAndUpdate).toHaveBeenNthCalledWith(
+      1,
+      { examId, studentId },
+      {
+        $setOnInsert: expect.objectContaining({
+          sebConfigKey: sebLaunch.sebConfigKey,
+          sebLaunchTokenId: sebLaunch._id,
+        }),
+      },
+      expect.any(Object),
+    );
+    expect(submissionFindOneAndUpdate).toHaveBeenNthCalledWith(
+      2,
+      { _id: "submission-1", examId, studentId, status: "in-progress" },
+      { $set: { sebConfigKey: sebLaunch.sebConfigKey, sebLaunchTokenId: sebLaunch._id } },
+      expect.any(Object),
+    );
+    expect(launchTokenFindOneAndUpdate).toHaveBeenCalledWith(
+      { _id: sebLaunch._id, examId, studentId, usedAt: { $ne: null } },
+      { $set: { submissionId: "submission-1" } },
+      expect.any(Object),
+    );
+    activeExam.security.sebRequired = false;
   });
 
   it("does not create a new attempt from a direct session URL without a redeemed launch token", async () => {

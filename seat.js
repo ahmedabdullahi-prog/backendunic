@@ -4,12 +4,10 @@
 // Destructive reset (deletes all seats first): node seat.js --reset
 // Check current seat data: node seat.js --check
 
+import "./config/config.js";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import Seats from "./model/Seat.js";
 import { isGirlsOnlySeatNumber } from "./constants/seats.js";
-
-dotenv.config();
 
 const MONGO_URI =
   process.env.DATABASEURL ||
@@ -59,7 +57,7 @@ const checkSeats = async () => {
 const seed = async () => {
   try {
     await mongoose.connect(MONGO_URI);
-    console.log("Connected:", MONGO_URI);
+    console.log("Connected to MongoDB.");
 
     if (RESET) {
       await Seats.deleteMany({});

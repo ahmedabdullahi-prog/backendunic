@@ -4,7 +4,7 @@ import ChatMessage from "../model/ChatMessage.js";
 import User from "../model/User.js";
 import Group from "../model/Group.js";
 import SemesterGroup from "../model/SemesterGroup.js";
-import { hasSameUniversityUsers, resolveCanonicalUniversityIds } from "../services/chatUniversity.js";
+import { hasSameUniversityUsers } from "../services/chatUniversity.js";
 import { socketEmitter } from "../socket/socketEmitter.js";
 import { enrichAuthor } from "../services/communityHelpers.js";
 import { notifyNewChatMessage } from "../services/notificationService.js";
@@ -34,6 +34,9 @@ const isPrivateConversationBetween = (conversation, firstUserId, secondUserId) =
 
 const hasSameUniversityParticipants = (conversation) =>
   hasSameUniversityUsers((conversation.participants ?? []).map((participant) => participant.user));
+
+const isAllowedChatConversation = async (conversation) =>
+  conversation.type !== "group" || hasSameUniversityParticipants(conversation);
 
 const hasSharedGroup = async (firstUserId, secondUserId) => {
   const members = { "members.user": { $all: [firstUserId, secondUserId] } };
@@ -108,7 +111,7 @@ export const listConversations = async (req, res) => {
       .sort({ lastMessageAt: -1, updatedAt: -1 })
       .lean();
     const formatted = await Promise.all(conversations.map(async (conversation) =>
-      (await hasSameUniversityParticipants(conversation))
+      (await isAllowedChatConversation(conversation))
         ? formatConversation(conversation, req.user._id)
         : null
     ));
@@ -143,24 +146,7 @@ export const searchChatUsers = async (req, res) => {
       .limit(100)
       .lean();
 
-    const affiliations = await resolveCanonicalUniversityIds([
-      req.user._id,
-      ...users.map((candidate) => candidate._id),
-    ]);
-    const currentInstitutionId = affiliations.get(String(req.user._id));
-    const isAdmin = req.user.role === "admin";
-    if (!currentInstitutionId && !isAdmin) {
-      return res.status(403).json({
-        success: false,
-        message: "Verify your university affiliation before searching for people to message.",
-      });
-    }
-
-    const sameUniversityUsers = users.filter((candidate) =>
-      Boolean(affiliations.get(String(candidate._id)))
-      && (isAdmin || affiliations.get(String(candidate._id)) === currentInstitutionId)
-    );
-    const privateKeys = sameUniversityUsers.map((candidate) =>
+    const privateKeys = users.map((candidate) =>
       privateKeyFor(req.user._id, candidate._id)
     );
     const existingConversations = privateKeys.length
@@ -185,7 +171,7 @@ export const searchChatUsers = async (req, res) => {
       return [privateKeyFor(participantIds[0], participantIds[1])];
     }));
     const onlineUsers = new Set(getOnlineUsersList().map(String));
-    const results = await Promise.all(sameUniversityUsers.slice(0, 20).map(async (candidate) => ({
+    const results = await Promise.all(users.slice(0, 20).map(async (candidate) => ({
       _id: candidate._id,
       name: candidate.name,
       fullName: candidate.fullName || candidate.name,
@@ -224,9 +210,6 @@ export const getOrCreatePrivate = async (req, res) => {
     const key = privateKeyFor(req.user._id, recipientId);
     let conversation = await Conversation.findOne({ privateKey: key });
     const participants = [{ user: req.user._id }, { user: recipientId }];
-    if (!(await hasSameUniversityParticipants({ participants }))) {
-      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
-    }
     if (!conversation) {
       conversation = await Conversation.findOne({
         type: "private",
@@ -267,9 +250,6 @@ export const getOrCreatePrivate = async (req, res) => {
       || !isParticipant(conversation, req.user._id)) {
       return res.status(403).json({ success: false, message: "Not a participant" });
     }
-    if (!(await hasSameUniversityParticipants(conversation))) {
-      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
-    }
     res.json({ success: true, conversation: await formatConversation(conversation, req.user._id) });
   } catch (err) {
     console.error("getOrCreatePrivate error:", err);
@@ -289,7 +269,7 @@ export const createGroup = async (req, res) => {
     const ids = new Set([String(req.user._id), ...(participantIds ?? []).map(String)]);
     const participants = [...ids].map((user) => ({ user }));
     if (!(await hasSameUniversityParticipants({ participants }))) {
-      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
+      return res.status(403).json({ success: false, message: "Group participants must belong to the same university" });
     }
     const conversation = await Conversation.create({
       type: "group",
@@ -316,8 +296,8 @@ export const getMessages = async (req, res) => {
     if (!isParticipant(conversation, req.user._id)) {
       return res.status(403).json({ success: false, message: "Not a participant" });
     }
-    if (!(await hasSameUniversityParticipants(conversation))) {
-      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
+    if (!(await isAllowedChatConversation(conversation))) {
+      return res.status(403).json({ success: false, message: "Group chat access is restricted" });
     }
     const messages = await ChatMessage.find({ conversation: conversation._id })
       .sort({ createdAt: 1 })
@@ -397,10 +377,6 @@ export const sendMessage = async (req, res) => {
     if (!(await getPrivateRecipient(conversation, req.user._id))) {
       return res.status(403).json({ success: false, message: "This user is not accepting messages from you" });
     }
-    if (!(await hasSameUniversityParticipants(conversation))) {
-      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
-    }
-
     const idempotencyFilter = idempotencyKey
       ? { conversation: conversation._id, sender: req.user._id, idempotencyKey }
       : null;
@@ -473,8 +449,8 @@ export const markConversationRead = async (req, res) => {
     if (!isParticipant(conversation, req.user._id)) {
       return res.status(403).json({ success: false, message: "Not a participant" });
     }
-    if (!(await hasSameUniversityParticipants(conversation))) {
-      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
+    if (!(await isAllowedChatConversation(conversation))) {
+      return res.status(403).json({ success: false, message: "Group chat access is restricted" });
     }
     const unreadMessages = await ChatMessage.find({
       conversation: conversation._id,
@@ -526,8 +502,8 @@ export const uploadChatAttachment = async (req, res) => {
     if (!(await getPrivateRecipient(conversation, req.user._id))) {
       return res.status(403).json({ success: false, message: "This user is not accepting messages from you" });
     }
-    if (!(await hasSameUniversityParticipants(conversation))) {
-      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
+    if (!(await isAllowedChatConversation(conversation))) {
+      return res.status(403).json({ success: false, message: "Group chat access is restricted" });
     }
     if (idempotencyKey) {
       const existing = await ChatMessage.findOne({
@@ -609,10 +585,10 @@ export const readChatAttachment = async (req, res) => {
     if (!isObjectId(req.params.id) || !isObjectId(req.params.messageId)) {
       return res.status(404).json({ success: false, message: "Attachment not found" });
     }
-    const conversation = await Conversation.findById(req.params.id).select("participants").lean();
+    const conversation = await Conversation.findById(req.params.id).select("participants type").lean();
     if (!conversation || !conversation.participants.some(
       (participant) => String(participant.user) === String(req.user._id)
-    ) || !(await hasSameUniversityParticipants(conversation))) {
+    ) || !(await isAllowedChatConversation(conversation))) {
       return res.status(404).json({ success: false, message: "Attachment not found" });
     }
     const message = await ChatMessage.findOne({
@@ -673,8 +649,8 @@ export const deleteOwnMessage = async (req, res) => {
     if (!conversation || !isParticipant(conversation, req.user._id)) {
       return res.status(404).json({ success: false, message: "Message not found" });
     }
-    if (!(await hasSameUniversityParticipants(conversation))) {
-      return res.status(403).json({ success: false, message: "Chats are limited to your university" });
+    if (!(await isAllowedChatConversation(conversation))) {
+      return res.status(403).json({ success: false, message: "Group chat access is restricted" });
     }
     const message = await ChatMessage.findOne({
       _id: req.params.messageId,

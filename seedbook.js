@@ -1,7 +1,7 @@
 // seedbook.js
 // Demo seed script: Clears DB and inserts your Cloudinary book
 
-import "dotenv/config";
+import "./config/config.js";
 import mongoose from "mongoose";
 import Book from "./model/Book.js";
 

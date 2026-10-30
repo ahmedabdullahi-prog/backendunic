@@ -32,7 +32,12 @@ const exam = {
   classId: { status: "active", students: [] },
   security: { sebRequired: false },
 };
-const request = { headers: {}, protocol: "https", get: () => "api.example.test" };
+const request = {
+  headers: {},
+  protocol: "https",
+  get: () => "api.example.test",
+  user,
+};
 
 function examQuery(result = exam) {
   return {

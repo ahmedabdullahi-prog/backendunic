@@ -1,17 +1,13 @@
+import "./config/config.js";
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import Registry from "./model/Registry.js";
-import dotenv from "dotenv";
-
-dotenv.config();
 
 const MONGO_URI = process.env.DATABASEURL;
 
 const seedRegistry = async () => {
   try {
     console.log("🌱 Connecting to MongoDB...");
-    console.log("MONGO_URI:", JSON.stringify(MONGO_URI));
-    console.log("process.env.DATABASEURL:", JSON.stringify(process.env.DATABASEURL));
     await mongoose.connect(MONGO_URI);
     console.log("✅ Connected to MongoDB");
 

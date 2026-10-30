@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import crypto from "node:crypto";
 
 const mocks = vi.hoisted(() => ({
   examFindById: vi.fn(),
   submissionFindOne: vi.fn(),
   tokenCreate: vi.fn(),
+  tokenFindOne: vi.fn(),
   tokenFindOneAndUpdate: vi.fn(),
   auditCreate: vi.fn(),
   assertExamCurrentlyEnterable: vi.fn(),
@@ -17,6 +19,7 @@ vi.mock("../model/Submission.js", () => ({
 vi.mock("../model/ExamLaunchToken.js", () => ({
   default: {
     create: mocks.tokenCreate,
+    findOne: mocks.tokenFindOne,
     findOneAndUpdate: mocks.tokenFindOneAndUpdate,
   },
 }));
@@ -28,6 +31,8 @@ vi.mock("../services/examEligibility.service.js", () => ({
 
 const {
   createBrowserExamLaunchToken,
+  downloadStudentSebConfig,
+  redeemSebLaunchToken,
   redeemBrowserExamLaunchToken,
 } = await import("../controller/ExamLaunchController.js");
 
@@ -62,15 +67,87 @@ function invoke(handler, { user = student, params = { examId }, body = {} } = {}
 describe("authenticated browser exam launch tokens", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    exam.security.sebRequired = false;
+    exam.security.browserLock = false;
     mocks.examFindById.mockReturnValue({
       select: vi.fn().mockReturnThis(),
       populate: vi.fn().mockResolvedValue(exam),
     });
     mocks.submissionFindOne.mockResolvedValue(null);
     mocks.tokenCreate.mockResolvedValue(undefined);
+    mocks.tokenFindOne.mockReturnValue({
+      select: vi.fn().mockResolvedValue({ _id: "seb-launch-record", examId }),
+    });
     mocks.assertExamCurrentlyEnterable.mockResolvedValue(undefined);
     mocks.assertStudentCanAccessExam.mockResolvedValue(undefined);
     mocks.auditCreate.mockResolvedValue(undefined);
+  });
+
+  it("creates a student-specific SEB configuration and stores only its launch token hash", async () => {
+    exam.security.sebRequired = true;
+    const response = await new Promise((resolve, reject) => {
+      const res = {
+        set: vi.fn(),
+        setHeader: vi.fn(),
+        send: (body) => resolve({ body, headers: res.setHeader.mock.calls }),
+      };
+      downloadStudentSebConfig(
+        {
+          user: student,
+          params: { examId },
+          body: { token: "midterm-2026" },
+          protocol: "http",
+          get: () => "localhost:8080",
+        },
+        res,
+        reject,
+      );
+    });
+    const stored = mocks.tokenCreate.mock.calls[0][0];
+    const configToken = response.body.match(/sebLaunchToken=([A-Za-z0-9_-]{43})/)?.[1];
+
+    expect(configToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(stored).toMatchObject({
+      purpose: "seb",
+      audience: "unicores-web",
+      action: "redeem-and-start",
+      examId,
+      studentId,
+      sebConfigKey: expect.stringMatching(/^[a-f\d]{64}$/),
+      usedAt: null,
+    });
+    expect(stored.token).not.toBe(configToken);
+    expect(stored.token).toBe(crypto.createHash("sha256").update(configToken).digest("hex"));
+    expect(response.body).toContain("<key>sendBrowserExamKey</key><true/>");
+    expect(response.body).toContain("<key>browserWindowWebView</key><integer>2</integer>");
+    expect(response.body).toContain(`<key>startURL</key><string>http://localhost:5173/exam-session/${examId}?sebLaunchToken=${configToken}</string>`);
+    exam.security.sebRequired = false;
+  });
+
+  it("redeems an SEB launch token once for the authenticated student", async () => {
+    exam.security.sebRequired = true;
+    mocks.tokenFindOneAndUpdate.mockResolvedValue({
+      _id: "seb-launch-record",
+      examId,
+      studentId,
+    });
+    const result = await invoke(redeemSebLaunchToken, {
+      body: { token: "c".repeat(43) },
+    });
+
+    expect(result.statusCode).toBe(200);
+    expect(result.body.data.examId).toBe(examId);
+    expect(mocks.tokenFindOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        _id: "seb-launch-record",
+        studentId,
+        usedAt: null,
+        expiresAt: { $gt: expect.any(Date) },
+      }),
+      { $set: { usedAt: expect.any(Date) } },
+      expect.objectContaining({ returnDocument: "after" }),
+    );
+    exam.security.sebRequired = false;
   });
 
   it("issues a short-lived unpredictable token bound to the student and exam", async () => {

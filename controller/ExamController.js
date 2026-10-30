@@ -21,17 +21,7 @@ import { validateLinuxTerminalQuestions } from "../utils/linuxTerminal.js";
 import { attachDesignSnapshots } from "../services/examDesignSnapshot.service.js";
 import { catchAsync } from "../utils/catchAsync.js";
 import { assertSebIfRequired } from "../utils/sebCheck.js";
-import { buildSebPlist } from "../utils/Sebconfig.js";
 import crypto from "crypto";
-
-const getFrontendUrl = (req) => {
-  if (process.env.FRONTEND_URL) return process.env.FRONTEND_URL.replace(/\/+$/, "");
-  const host = (req.get("host") || "").split(":")[0];
-  if (process.env.NODE_ENV !== "production" && /^(localhost|127\.0\.0\.1)$/i.test(host)) {
-    return "http://localhost:5173";
-  }
-  return process.env.NODE_ENV === "production" ? "https://www.unicores.tech" : `${req.protocol}://${req.get("host")}`;
-};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Security defaults — every checkbox from the "Exam Security" panel.
@@ -180,11 +170,6 @@ export const createExam = catchAsync(async (req, res) => {
     timeLimit: parsedTimeLimit,
     questions,
     security: mergeSecurity(security),
-    // Per-exam secret used to verify Safe Exam Browser's ConfigKeyHash
-    // header when security.sebRequired is enabled. Generated unconditionally
-    // (cheap) so a teacher can flip sebRequired on later without needing a
-    // migration.
-    sebConfigKey: crypto.randomBytes(24).toString("hex"),
     status: "draft",
   });
 
@@ -231,26 +216,14 @@ export const getExamSubmissions = catchAsync(async (req, res) => {
   });
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Safe Exam Browser config download — teacher-only. Generates the .seb file
-// students must open to access the exam. The file bakes in:
-//   • the start URL (the student portal, pre-filled with this exam's token)
-//   • lockdown settings (no reload, no right-click, spell-check off, etc.)
-//   • `examKeySalt`, seeded with this exam's sebConfigKey, which SEB uses to
-//     compute the X-SafeExamBrowser-ConfigKeyHash header on every request —
-//     that's the header backend/utils/sebCheck.js verifies server-side.
-//
-// NOTE: this ships an unencrypted plist. SEB accepts unencrypted .seb files;
-// production deployments that want tamper-resistance on the file itself
-// should additionally encrypt it (SEB supports AES-256 with a settings
-// password) — that's a config-file concern, not something this endpoint
-// needs to change for the backend verification to keep working.
-// ─────────────────────────────────────────────────────────────────────────────
+// Shared teacher configs cannot be bound to a student's authenticated launch
+// and attempt. Students obtain their own configuration from the protected
+// student endpoint in ExamLaunchController.
 export const downloadSebConfig = catchAsync(async (req, res) => {
   const teacherId = req.user._id;
   const { examId } = req.params;
 
-  const exam = await Exam.findOne({ _id: examId, teacherId }).select("+sebConfigKey");
+  const exam = await Exam.findOne({ _id: examId, teacherId }).select("security.sebRequired");
   if (!exam) {
     throw new AppError("Exam not found or you do not have permission", 404);
   }
@@ -258,13 +231,10 @@ export const downloadSebConfig = catchAsync(async (req, res) => {
     throw new AppError("This exam does not require Safe Exam Browser. Enable it in Exam Security first.", 400);
   }
 
-  const frontendUrl = getFrontendUrl(req);
-  const startUrl = `${frontendUrl}/exam-portal?token=${exam.token}`;
-  const plist = buildSebPlist(exam, startUrl);
-
-  res.setHeader("Content-Type", "application/x-safeexambrowser-config");
-  res.setHeader("Content-Disposition", `attachment; filename="${exam.token}.seb"`);
-  res.send(plist);
+  throw new AppError(
+    "SEB configurations are student-specific. Each student must download the configuration from their exam details page.",
+    410,
+  );
 });
 
 // This legacy launch route is retained as a clear failure for old clients;
@@ -596,7 +566,7 @@ export const validateExamToken = catchAsync(async (req, res) => {
   // router level — this cannot be fixed inside the controller alone.
 
   const exam = await Exam.findOne({ token: token.trim().toUpperCase() })
-    .select("+sebConfigKey")
+    .select("-sebConfigKey")
     .populate({ path: "classId", select: "status" });
   if (!exam) {
     throw new AppError("Invalid exam token", 404);
@@ -607,7 +577,7 @@ export const validateExamToken = catchAsync(async (req, res) => {
   // old DEBUG_SEB_DEV_BYPASS is a standing hole: if it ever leaks into a
   // real deployment's env config, it silently turns off Safe Exam Browser
   // enforcement for every student with no signal that it happened.
-  assertSebIfRequired(exam, req);
+  await assertSebIfRequired(exam, req, { allowUnbound: true });
   await assertStudentCanAccessExam(req.user, exam);
 
   await syncSingleExamStatus(exam);
@@ -659,7 +629,7 @@ export const startExamSession = catchAsync(async (req, res) => {
   }
 
   const exam = await Exam.findById(examId)
-    .select("+sebConfigKey")
+    .select("-sebConfigKey")
     .populate({ path: "classId", select: "status" });
   // User schema uses `name` + `universityId` (not fullName/studentId).
   const User = (await import("../model/User.js")).default;
@@ -669,7 +639,7 @@ export const startExamSession = catchAsync(async (req, res) => {
   // SEB gate — re-checked here independently of validateExamToken, so a
   // student can't verify the token in SEB, then hand the flow off to a
   // plain Chrome tab to actually start the session. No bypass flag.
-  assertSebIfRequired(exam, req);
+  const sebLaunch = await assertSebIfRequired(exam, req, { allowUnbound: true });
   await assertStudentCanAccessExam(req.user, exam);
 
   await syncSingleExamStatus(exam);
@@ -714,14 +684,16 @@ export const startExamSession = catchAsync(async (req, res) => {
   };
 
   if (!submission) {
-    const recentRedeemedLaunch = await ExamLaunchToken.findOne({
-      purpose: "browser",
-      audience: "unicores-web",
-      action: "redeem-and-start",
-      examId: exam._id,
-      studentId,
-      usedAt: { $gte: new Date(Date.now() - 60 * 1000) },
-    }).select("_id");
+    const recentRedeemedLaunch = exam.security?.sebRequired
+      ? sebLaunch
+      : await ExamLaunchToken.findOne({
+          purpose: "browser",
+          audience: "unicores-web",
+          action: "redeem-and-start",
+          examId: exam._id,
+          studentId,
+          usedAt: { $gte: new Date(Date.now() - 60 * 1000) },
+        }).select("_id");
     if (!recentRedeemedLaunch) {
       throw new AppError("Validate the exam access token and start from the exam details page.", 403);
     }
@@ -741,6 +713,10 @@ export const startExamSession = catchAsync(async (req, res) => {
             startedAt,
             sessionEndsAt,
             questionOrder: createQuestionOrder(),
+            ...(sebLaunch && {
+              sebConfigKey: sebLaunch.sebConfigKey,
+              sebLaunchTokenId: sebLaunch._id,
+            }),
           },
         },
         { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, runValidators: true },
@@ -782,6 +758,32 @@ export const startExamSession = catchAsync(async (req, res) => {
     if (!submission) {
       throw new AppError("The exam session could not be recovered.", 503);
     }
+  }
+
+  if (sebLaunch) {
+    const boundSubmission = await Submission.findOneAndUpdate(
+      { _id: submission._id, examId, studentId, status: "in-progress" },
+      {
+        $set: {
+          sebConfigKey: sebLaunch.sebConfigKey,
+          sebLaunchTokenId: sebLaunch._id,
+        },
+      },
+      { returnDocument: "after", runValidators: true },
+    );
+    if (!boundSubmission) {
+      throw new AppError("The Safe Exam Browser session could not be bound to this attempt.", 503);
+    }
+    const boundLaunch = await ExamLaunchToken.findOneAndUpdate(
+      { _id: sebLaunch._id, examId, studentId, usedAt: { $ne: null } },
+      { $set: { submissionId: submission._id } },
+      { returnDocument: "after", runValidators: true },
+    );
+    if (!boundLaunch) {
+      throw new AppError("The Safe Exam Browser launch could not be bound to this attempt.", 503);
+    }
+    submission.sebConfigKey = sebLaunch.sebConfigKey;
+    submission.sebLaunchTokenId = sebLaunch._id;
   }
 
   const questionsById = new Map(
@@ -872,12 +874,12 @@ export const submitExam = catchAsync(async (req, res) => {
     throw new AppError("Every answer must be an object.", 400);
   }
 
-  const exam = await Exam.findById(examId).select("+sebConfigKey");
+  const exam = await Exam.findById(examId).select("-sebConfigKey");
   if (!exam) throw new AppError("Exam not found", 404);
 
   // SEB gate — a student who closes SEB partway through must not be able to
   // submit from a plain browser either.
-  assertSebIfRequired(exam, req);
+  await assertSebIfRequired(exam, req);
 
   const submission = await Submission.findOne({ examId, studentId });
   if (!submission) {
@@ -1010,13 +1012,13 @@ export const logCheating = catchAsync(async (req, res) => {
     throw new AppError("No active exam session found", 404);
   }
 
-  const exam = await Exam.findById(examId).select("security +sebConfigKey");
+  const exam = await Exam.findById(examId).select("security");
 
   // SEB gate — logging a violation is itself a student-facing endpoint, so
   // if SEB is required and this call didn't come from it, reject it too
   // (rather than silently recording a violation from an already-abandoned
   // SEB session while the student is now free in Chrome).
-  assertSebIfRequired(exam, req);
+  await assertSebIfRequired(exam, req);
 
   if (exam?.security?.recordViolations === false) {
     return res.status(200).json({
@@ -1076,7 +1078,7 @@ export const autosaveExam = catchAsync(async (req, res) => {
     throw new AppError("Every answer must be an object.", 400);
   }
 
-  const exam = await Exam.findById(examId).select("+sebConfigKey");
+  const exam = await Exam.findById(examId).select("-sebConfigKey");
   if (!exam) {
     throw new AppError("Exam not found", 404);
   }
@@ -1084,7 +1086,7 @@ export const autosaveExam = catchAsync(async (req, res) => {
   // SEB gate — autosave runs continuously during the exam, so this is the
   // check most likely to actually catch a mid-exam SEB → Chrome switch in
   // real time (it fires every few seconds rather than only at entry/submit).
-  assertSebIfRequired(exam, req);
+  await assertSebIfRequired(exam, req);
 
   const normalizedAnswers = normalizeStudentExamAnswers(exam, answers);
   const autosaveFilter = {
@@ -1167,10 +1169,10 @@ export const proctorHeartbeat = catchAsync(async (req, res) => {
   const { cameraOk, microphoneOk, note } = input;
 
   const exam = await Exam.findById(examId)
-    .select("+sebConfigKey")
+    .select("-sebConfigKey")
     .populate({ path: "classId", select: "status" });
   if (!exam) throw new AppError("Exam not found", 404);
-  assertSebIfRequired(exam, req);
+  await assertSebIfRequired(exam, req);
   if (
     (!exam.security?.cameraRequired && hasCameraStatus) ||
     (!exam.security?.microphoneRequired && hasMicrophoneStatus) ||

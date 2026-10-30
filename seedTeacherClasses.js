@@ -1,13 +1,11 @@
+import "./config/config.js";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import Teacher from "./model/Teacher.js";
 import Course from "./model/course.js";
 import Class from "./model/class.js";
 import Registry from "./model/Registry.js";
 import User from "./model/User.js";
 import UniversityStudent from "./model/UniversityStudent.js";
-
-dotenv.config();
 
 const MONGO_URI =
   process.env.DATABASEURL ||
@@ -199,7 +197,7 @@ const getRegistryStudents = async (count) => {
 const seed = async () => {
   try {
     await mongoose.connect(MONGO_URI);
-    console.log("Connected to MongoDB:", MONGO_URI);
+    console.log("Connected to MongoDB.");
 
     const teacher = await findTeacher();
     if (!teacher) {

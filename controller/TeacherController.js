@@ -1,6 +1,5 @@
 import Class from "../model/class.js";
 import Course from "../model/course.js";
-import Teacher from "../model/Teacher.js";
 import User from "../model/User.js";
 import Registry from "../model/Registry.js";
 import UniversityStudent from "../model/UniversityStudent.js";
@@ -14,9 +13,8 @@ import { catchAsync } from "../utils/catchAsync.js";
 // Adjust the field name below to match your actual JWT payload.
 
 const getTeacherId = async (req) => {
-  const teacher = await Teacher.findOne({ userId: req.user._id }).select("_id");
-  if (!teacher) throw new AppError("Teacher profile not found", 404);
-  return teacher._id;
+  if (!req.user?._id) throw new AppError("Teacher profile not found", 404);
+  return req.user._id;
 };
 
 const synchronizeUserGroups = async (userId) => {

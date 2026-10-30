@@ -2,12 +2,10 @@
 // Run from Backend: node seedUniversityStudents.js
 // Adds 50 demo university students (skips existing universityId).
 
+import "./config/config.js";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import UniversityStudent from "./model/UniversityStudent.js";
-
-dotenv.config();
 
 const DEFAULT_PASSWORD = "Password123";
 
@@ -51,7 +49,7 @@ const students = Array.from({ length: 50 }, (_, i) => {
 const seed = async () => {
   try {
     await mongoose.connect(MONGO_URI);
-    console.log("Connected:", MONGO_URI);
+    console.log("Connected to MongoDB.");
 
     let created = 0;
     let updated = 0;

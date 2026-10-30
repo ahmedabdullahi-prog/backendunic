@@ -110,12 +110,8 @@ const examSchema = new mongoose.Schema(
       microphoneRequired: { type: Boolean, default: false },
       browserLock:        { type: Boolean, default: false },
 
-      // NEW — when true, every student-facing exam endpoint (validate token,
-      // start session, autosave, log-cheating, submit) requires the request
-      // to carry proof it originated from Safe Exam Browser. See
-      // backend/utils/sebCheck.js for the enforcement logic and
-      // downloadSebConfig() below for how the teacher distributes the
-      // matching .seb configuration file.
+      // When true, student exam endpoints require a valid SEB Config Key
+      // bound to the student's launch token and active submission.
       sebRequired:        { type: Boolean, default: false },
 
       disableCopy:        { type: Boolean, default: true },
@@ -128,11 +124,9 @@ const examSchema = new mongoose.Schema(
       recordViolations:   { type: Boolean, default: true },
     },
 
-    // Per-exam secret baked into the .seb config file's `examKeySalt`. Used
-    // to verify the X-SafeExamBrowser-ConfigKeyHash header on every request
-    // when security.sebRequired is true. Excluded from normal queries
-    // (`select: false`) — callers that need it must explicitly
-    // `.select("+sebConfigKey")`.
+    // Retained for compatibility with older records. New SEB configurations
+    // are student-specific and their Config Key is stored on the launch token
+    // and submission instead.
     sebConfigKey: { type: String, select: false },
 
     status: { type: String, enum: EXAM_STATUSES, default: "draft" },

@@ -1,5 +1,5 @@
+import "./config/config.js";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import Registry from "./model/Registry.js";
 import User from "./model/User.js";
@@ -7,8 +7,6 @@ import UniversityStudent from "./model/UniversityStudent.js";
 import Teacher from "./model/Teacher.js";
 import Course from "./model/course.js";
 import Class from "./model/class.js";
-
-dotenv.config();
 
 const MONGO_URI = process.env.DATABASEURL || "mongodb://localhost:27017/E-LibraryTimeReservation";
 const DEFAULT_PASSWORD = "Password123";
@@ -193,7 +191,7 @@ async function createOrUpdateStudent(registry, user) {
 async function seed() {
   try {
     await mongoose.connect(MONGO_URI);
-    console.log("Connected to MongoDB:", MONGO_URI);
+    console.log("Connected to MongoDB.");
 
     // Courses and classes are rebuilt here; existing students and teachers are preserved.
     await Course.deleteMany({});

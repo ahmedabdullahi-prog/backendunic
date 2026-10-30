@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({
   groupExists: vi.fn(),
   semesterGroupExists: vi.fn(),
   onlineUsers: vi.fn(),
-  resolveAffiliations: vi.fn(),
 }));
 
 vi.mock("../model/User.js", () => ({
@@ -23,7 +22,6 @@ vi.mock("../services/OnlineUser.js", () => ({
 }));
 vi.mock("../services/chatUniversity.js", () => ({
   hasSameUniversityUsers: vi.fn().mockResolvedValue(true),
-  resolveCanonicalUniversityIds: mocks.resolveAffiliations,
 }));
 vi.mock("../model/Conversation.js", () => ({ default: { find: mocks.conversationFind } }));
 vi.mock("../model/ChatMessage.js", () => ({ default: {} }));
@@ -57,9 +55,6 @@ describe("private chat user search", () => {
     mocks.onlineUsers.mockReturnValue([OTHER_USER]);
     mocks.groupExists.mockResolvedValue(false);
     mocks.semesterGroupExists.mockResolvedValue(false);
-    mocks.resolveAffiliations.mockImplementation(async (userIds) =>
-      new Map(userIds.map((userId) => [String(userId), "UNISO"]))
-    );
     mocks.conversationFind.mockReturnValue({
       select: vi.fn().mockReturnThis(),
       lean: vi.fn().mockResolvedValue([]),
@@ -91,7 +86,7 @@ describe("private chat user search", () => {
     });
   });
 
-  it("does not return users whose canonical institution differs from the requester", async () => {
+  it("returns matching users across institutions and without affiliation records", async () => {
     mocks.userFind.mockReturnValue({
       select: vi.fn().mockReturnThis(),
       limit: vi.fn().mockReturnThis(),
@@ -101,22 +96,19 @@ describe("private chat user search", () => {
         privacyPrefs: { allowMessagesFrom: "groups" },
       }]),
     });
-    mocks.resolveAffiliations.mockResolvedValue(new Map([
-      [CURRENT_USER, "UNISO"],
-      [OTHER_USER, "OTHER-UNIVERSITY"],
-    ]));
     const response = makeResponse();
 
     await searchChatUsers({
       query: { q: "Ari" },
-      user: { _id: CURRENT_USER, universityId: "STUDENT-01" },
+      user: { _id: CURRENT_USER, role: "student" },
     }, response);
 
-    expect(response.body.users).toEqual([]);
-    expect(mocks.groupExists).not.toHaveBeenCalled();
+    expect(response.body.users).toHaveLength(1);
+    expect(response.body.users[0]).toMatchObject({ _id: OTHER_USER, name: "Ari" });
+    expect(mocks.groupExists).toHaveBeenCalledOnce();
   });
 
-  it("allows admins to search verified Registry users without a student affiliation", async () => {
+  it("allows admins to search registered users without a student affiliation", async () => {
     mocks.userFind.mockReturnValue({
       select: vi.fn().mockReturnThis(),
       limit: vi.fn().mockReturnThis(),
@@ -127,10 +119,6 @@ describe("private chat user search", () => {
         privacyPrefs: { allowMessagesFrom: "nobody" },
       }]),
     });
-    mocks.resolveAffiliations.mockResolvedValue(new Map([
-      [CURRENT_USER, null],
-      [OTHER_USER, "UNISO"],
-    ]));
     const response = makeResponse();
 
     await searchChatUsers({
@@ -147,7 +135,7 @@ describe("private chat user search", () => {
     });
   });
 
-  it("escapes regex input and only searches permitted same-university profile fields", async () => {
+  it("escapes regex input and searches permitted profile fields", async () => {
     const response = makeResponse();
     await searchChatUsers({
       query: { q: "A.*" },

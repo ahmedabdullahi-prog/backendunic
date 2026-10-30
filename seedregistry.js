@@ -10,7 +10,7 @@
  * ⚠️ Assumptions (adjust to match your actual project):
  *   - Mongoose model is imported from "../model/Registry.js" and has fields:
  *     universityId, fullName, password, role, isClaimed, department
- *   - Connection string comes from process.env.MONGODB_URI
+ *   - Connection string comes from DATABASEURL in backendunic/.env
  *   - IDs are plain numeric strings "1".."600" (not zero-padded). If your
  *     real registry expects a padded/prefixed format (e.g. "STU0001"),
  *     change `String(i)` below to match.
@@ -20,11 +20,9 @@
  * accidentally wipe out isClaimed:true rows from real test signups).
  */
 
+import "./config/config.js";
 import mongoose from "mongoose";
 import Registry from "./model/Registry.js"; // adjust path to your actual model
-import dotenv from 'dotenv';
-
-dotenv.config();
 
 const TOTAL = 600;
 const TEST_PASSWORD = "1234";
@@ -32,7 +30,7 @@ const MONGODB_URI = process.env.DATABASEURL;
 
 async function seed() {
   await mongoose.connect(MONGODB_URI);
-  console.log("Connected to", MONGODB_URI);
+  console.log("Connected to MongoDB.");
 
   // Delete old test registry IDs 1-600
   const deleted = await Registry.deleteMany({

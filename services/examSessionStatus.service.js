@@ -12,11 +12,11 @@ export async function getStudentExamSessionStatus({ examId, user, request, now =
   }
 
   const exam = await Exam.findById(examId)
-    .select("+sebConfigKey")
+    .select("-sebConfigKey")
     .populate({ path: "classId", select: "status" });
   if (!exam) throw new AppError("Exam not found.", 404);
 
-  assertSebIfRequired(exam, request);
+  await assertSebIfRequired(exam, request);
   await assertStudentCanAccessExam(user, exam);
 
   let submission = await Submission.findOne({ examId, studentId: user._id });

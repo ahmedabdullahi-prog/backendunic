@@ -6,8 +6,12 @@ const mocks = vi.hoisted(() => ({
   messageFind: vi.fn(),
   messageFindOne: vi.fn(),
   userFind: vi.fn(),
+  userFindById: vi.fn(),
   emitChatMessage: vi.fn(),
   notifyNewChatMessage: vi.fn(),
+  sameUniversity: vi.fn(),
+  groupExists: vi.fn(),
+  semesterGroupExists: vi.fn(),
 }));
 
 vi.mock("../model/Conversation.js", () => ({
@@ -21,8 +25,10 @@ vi.mock("../model/ChatMessage.js", () => ({
   },
 }));
 vi.mock("../model/User.js", () => ({
-  default: { find: mocks.userFind },
+  default: { find: mocks.userFind, findById: mocks.userFindById },
 }));
+vi.mock("../model/Group.js", () => ({ default: { exists: mocks.groupExists } }));
+vi.mock("../model/SemesterGroup.js", () => ({ default: { exists: mocks.semesterGroupExists } }));
 vi.mock("../socket/socketEmitter.js", () => ({
   socketEmitter: { emitChatMessage: mocks.emitChatMessage },
 }));
@@ -33,7 +39,7 @@ vi.mock("../services/notificationService.js", () => ({
   notifyNewChatMessage: mocks.notifyNewChatMessage,
 }));
 vi.mock("../services/chatUniversity.js", () => ({
-  hasSameUniversityUsers: vi.fn().mockResolvedValue(true),
+  hasSameUniversityUsers: mocks.sameUniversity,
   resolveCanonicalUniversityIds: vi.fn(),
 }));
 
@@ -45,6 +51,7 @@ const OTHER_USER_ID = "507f1f77bcf86cd799439012";
 
 const makeConversation = (participantIds = [USER_ID, OTHER_USER_ID]) => ({
   _id: CONVERSATION_ID,
+  type: "private",
   participants: participantIds.map((user) => ({ user })),
   save: vi.fn().mockResolvedValue(undefined),
 });
@@ -73,17 +80,6 @@ const makeResponse = () => ({
   }),
 });
 
-const configureSameUniversity = () => {
-  mocks.userFind.mockReturnValue({
-    select: () => ({
-      lean: async () => [
-        { _id: USER_ID, universityId: "UNI-1" },
-        { _id: OTHER_USER_ID, universityId: "UNI-1" },
-      ],
-    }),
-  });
-};
-
 const makeRequest = (overrides = {}) => ({
   params: { id: CONVERSATION_ID },
   body: { text: "Hello" },
@@ -95,7 +91,12 @@ const makeRequest = (overrides = {}) => ({
 describe("private and group chat messages", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    configureSameUniversity();
+    mocks.sameUniversity.mockResolvedValue(false);
+    mocks.groupExists.mockResolvedValue(true);
+    mocks.semesterGroupExists.mockResolvedValue(false);
+    mocks.userFindById.mockReturnValue({
+      select: vi.fn().mockResolvedValue({ privacyPrefs: { allowMessagesFrom: "groups" } }),
+    });
     mocks.conversationFindById.mockResolvedValue(makeConversation());
     mocks.messageFindOne.mockResolvedValue(null);
     mocks.messageCreate.mockImplementation(async ({ text }) => makeMessage(text));
@@ -111,7 +112,7 @@ describe("private and group chat messages", () => {
     });
   });
 
-  it("sends a message for an authorized participant", async () => {
+  it("sends a private message across universities for an authorized participant", async () => {
     const res = makeResponse();
 
     await sendMessage(makeRequest(), res);
@@ -125,6 +126,16 @@ describe("private and group chat messages", () => {
     }));
     expect(mocks.emitChatMessage).toHaveBeenCalledOnce();
     expect(mocks.notifyNewChatMessage).toHaveBeenCalledOnce();
+    expect(mocks.sameUniversity).not.toHaveBeenCalled();
+  });
+
+  it("loads existing private conversation messages without university IDs", async () => {
+    const res = makeResponse();
+
+    await getMessages(makeRequest(), res);
+
+    expect(res.body).toEqual({ success: true, messages: [] });
+    expect(mocks.sameUniversity).not.toHaveBeenCalled();
   });
 
   it.each([

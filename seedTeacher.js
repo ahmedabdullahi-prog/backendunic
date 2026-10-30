@@ -1,14 +1,12 @@
 // seedTeacher.js — Run: npm run seed:teacher
+import "./config/config.js";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import Teacher from "./model/Teacher.js";
 import Course from "./model/course.js";
 import Class from "./model/class.js";
 import User from "./model/User.js";
 import Registry from "./model/Registry.js";
 import UniversityStudent from "./model/UniversityStudent.js";
-
-dotenv.config();
 
 const MONGO_URI = process.env.DATABASEURL;
 
@@ -68,7 +66,7 @@ const CLASSES = [
 const seed = async () => {
     try {
         await mongoose.connect(MONGO_URI);
-        console.log("Connected to MongoDB:", MONGO_URI);
+        console.log("Connected to MongoDB.");
 
         const teacher = await Teacher.findOne({ universityId: TEACHER_UNIVERSITY_ID });
         if (!teacher) {

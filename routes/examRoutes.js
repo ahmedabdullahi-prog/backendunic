@@ -5,6 +5,8 @@ import { protectTeacher } from "../middleware/ProtectTeacher.js";
 import gradingRoutes from "./gradingRoutes.js";
 import {
   createBrowserExamLaunchToken,
+  downloadStudentSebConfig,
+  redeemSebLaunchToken,
   redeemBrowserExamLaunchToken,
 } from "../controller/ExamLaunchController.js";
 import { runStudentExamCode } from "../controller/ExamCodeController.js";
@@ -65,12 +67,25 @@ router.get("/:examId/live-monitor", protectTeacher, getExamLiveMonitor);
 router.post("/upload-image", protectTeacher, uploadExamImage);
 router.post("/generate-ai-questions", protectTeacher, generateAiQuestions);
 
-// ── Public — Safe Exam Browser configuration ────────────────────────
+// ── Legacy SEB launch route (disabled; configurations are student-bound) ──
 router.get("/student/seb-launch", getStudentSebLaunchConfig);
 
 // ── Student (protected — normal browser tab, already logged in) ─────
 router.get("/student", protect, getStudentExams);
 router.get("/student/:examId/details", protect, getStudentExamDetails);
+router.post(
+  "/student/:examId/seb-config",
+  protect,
+  examLaunchTokenIssueLimiter,
+  examLaunchTokenIssueUserLimiter,
+  downloadStudentSebConfig,
+);
+router.post(
+  "/student/seb-launch-token/redeem",
+  protect,
+  examLaunchTokenRedeemLimiter,
+  redeemSebLaunchToken,
+);
 router.post(
   "/student/launch-token/redeem",
   protect,

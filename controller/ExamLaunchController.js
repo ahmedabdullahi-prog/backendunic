@@ -10,10 +10,13 @@ import {
 } from "../services/examEligibility.service.js";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
+import { buildSebPlist, createSebSettings, getSebConfigKey } from "../utils/Sebconfig.js";
+import { getFrontendUrl } from "../utils/getFrontendUrl.js";
 
 const TOKEN_AUDIENCE = "unicores-web";
 const TOKEN_ACTION = "redeem-and-start";
 const TOKEN_TTL_MS = 60 * 1000;
+const SEB_LAUNCH_TTL_MS = 20 * 60 * 1000;
 const TERMINAL_SUBMISSION_STATUSES = new Set([
   "submitted",
   "auto-graded",
@@ -36,7 +39,7 @@ const studentSafeExamSecurity = (security = {}) => ({
   recordViolations: security.recordViolations !== false,
 });
 
-async function loadEligibleExam(examId, user, now = new Date()) {
+async function loadEligibleExam(examId, user, now = new Date(), allowSeb = false) {
   if (!mongoose.isValidObjectId(examId)) {
     throw new AppError("Invalid exam id.", 400);
   }
@@ -51,7 +54,7 @@ async function loadEligibleExam(examId, user, now = new Date()) {
   if (exam.security?.browserLock) {
     throw new AppError("This exam requires a managed browser lock that is not supported in a standard browser.", 428);
   }
-  if (exam.security?.sebRequired) {
+  if (exam.security?.sebRequired && !allowSeb) {
     throw new AppError("This exam must be opened using Safe Exam Browser.", 428);
   }
 
@@ -75,6 +78,121 @@ async function loadEligibleExam(examId, user, now = new Date()) {
 
   return { exam, submission };
 }
+
+export const downloadStudentSebConfig = catchAsync(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (
+    !req.body ||
+    typeof req.body !== "object" ||
+    Array.isArray(req.body) ||
+    Object.keys(req.body).length !== 1 ||
+    typeof req.body.token !== "string" ||
+    !req.body.token.trim()
+  ) {
+    throw new AppError("Enter the exam access token to download its Safe Exam Browser configuration.", 400);
+  }
+
+  const { exam } = await loadEligibleExam(req.params.examId, req.user, new Date(), true);
+  if (!exam.security?.sebRequired) {
+    throw new AppError("This exam does not require Safe Exam Browser.", 400);
+  }
+  if (req.body.token.trim().toUpperCase() !== exam.token) {
+    throw new AppError("The exam access token is invalid.", 403);
+  }
+
+  const token = crypto.randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Math.max(
+    Date.now() + SEB_LAUNCH_TTL_MS,
+    new Date(exam.availableUntil).getTime() + exam.timeLimit * 60 * 1000,
+  ));
+  const startUrl = `${getFrontendUrl(req)}/exam-session/${exam._id}?sebLaunchToken=${encodeURIComponent(token)}`;
+  const settings = createSebSettings(startUrl);
+  const configKey = getSebConfigKey(settings);
+
+  await ExamLaunchToken.create({
+    token: crypto.createHash("sha256").update(token).digest("hex"),
+    purpose: "seb",
+    audience: TOKEN_AUDIENCE,
+    action: TOKEN_ACTION,
+    examId: exam._id,
+    studentId: req.user._id,
+    sebConfigKey: configKey,
+    expiresAt,
+    usedAt: null,
+  });
+
+  await AuditLog.create({
+    userId: req.user._id,
+    action: "seb_exam_config_issued",
+    details: { examId: String(exam._id), expiresAt },
+    performedBy: req.user._id,
+  });
+
+  res.setHeader("Content-Type", "application/x-safeexambrowser-config");
+  res.setHeader("Content-Disposition", `attachment; filename="exam-${exam._id}.seb"`);
+  return res.send(buildSebPlist(startUrl, settings.examKeySalt));
+});
+
+export const redeemSebLaunchToken = catchAsync(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const token = req.body?.token;
+  if (
+    !req.body ||
+    typeof req.body !== "object" ||
+    Array.isArray(req.body) ||
+    Object.keys(req.body).length !== 1 ||
+    typeof token !== "string" ||
+    !/^[A-Za-z0-9_-]{43}$/.test(token)
+  ) {
+    throw new AppError("Safe Exam Browser launch token is invalid or expired.", 410);
+  }
+
+  const now = new Date();
+  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+  const issued = await ExamLaunchToken.findOne({
+    token: tokenHash,
+    purpose: "seb",
+    audience: TOKEN_AUDIENCE,
+    action: TOKEN_ACTION,
+    studentId: req.user._id,
+    usedAt: null,
+    expiresAt: { $gt: now },
+  }).select("examId");
+  if (!issued) {
+    throw new AppError("Safe Exam Browser launch token is invalid, expired, or already used.", 410);
+  }
+
+  const { exam } = await loadEligibleExam(issued.examId, req.user, now, true);
+  if (!exam.security?.sebRequired) {
+    throw new AppError("This exam no longer requires Safe Exam Browser.", 403);
+  }
+
+  const launchRecord = await ExamLaunchToken.findOneAndUpdate(
+    {
+      _id: issued._id,
+      studentId: req.user._id,
+      usedAt: null,
+      expiresAt: { $gt: now },
+    },
+    { $set: { usedAt: now } },
+    { returnDocument: "after", runValidators: true },
+  );
+  if (!launchRecord) {
+    throw new AppError("Safe Exam Browser launch token is invalid, expired, or already used.", 410);
+  }
+
+  await AuditLog.create({
+    userId: req.user._id,
+    action: "seb_exam_launch_token_redeemed",
+    details: { examId: String(exam._id), launchTokenId: String(launchRecord._id) },
+    performedBy: req.user._id,
+  });
+
+  return res.status(200).json({
+    success: true,
+    data: { examId: String(exam._id) },
+  });
+});
 
 export const createBrowserExamLaunchToken = catchAsync(async (req, res) => {
   res.set("Cache-Control", "no-store");

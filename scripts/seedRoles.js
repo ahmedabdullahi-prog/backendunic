@@ -1,8 +1,6 @@
+import "../config/config.js";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import Role from "../model/userrole.js";
-
-dotenv.config();
 
 async function seed() {
   try {

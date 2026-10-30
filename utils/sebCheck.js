@@ -1,89 +1,125 @@
-// backend/utils/sebCheck.js
-//
-// Enforces "Require Safe Exam Browser" for a given exam. Called at the top
-// of every student-facing exam endpoint (validate-token, start, submit,
-// autosave, log-cheating) — not just once at entry — so that closing SEB
-// mid-exam and continuing from Chrome is rejected on every subsequent call,
-// not only blocked by hiding a button in the UI.
-//
-// Two layers of defense:
-//   1. User-Agent check — cheap, but trivially spoofable (curl -A "SEB").
-//   2. Config Key Hash check — SEB (when the .seb config file we hand out
-//      carries `examKeySalt`) sends a header:
-//         X-SafeExamBrowser-ConfigKeyHash: sha256(fullRequestURL + configKey)
-//      We recompute that hash server-side using the same configKey we
-//      generated and stored on the exam. An attacker who doesn't know the
-//      configKey (it's never sent to the browser in plaintext outside the
-//      .seb file itself) cannot forge a matching hash. This is the layer
-//      that actually makes the requirement enforceable, not just cosmetic.
-
-import crypto from "crypto";
+import crypto from "node:crypto";
+import ExamLaunchToken from "../model/ExamLaunchToken.js";
+import Submission from "../model/Submission.js";
 import { AppError } from "./AppError.js";
+import { resolveAllowedOrigins } from "./corsConfig.js";
 
 const SEB_HASH_HEADER = "x-safeexambrowser-configkeyhash";
+const SEB_LAUNCH_HEADER = "x-unicore-seb-launch-token";
+const TOKEN_AUDIENCE = "unicores-web";
+const TOKEN_ACTION = "redeem-and-start";
 
-/**
- * @param {import("../model/Exam.js").default} exam - must have been fetched
- *   with `.select("+sebConfigKey")` if you want layer 2 to run.
- * @param {import("express").Request} req
- */
-export function assertSebIfRequired(exam, req) {
-  if (!exam?.security?.sebRequired) return;
-  if (process.env.DEBUG_SEB === "1") {
-    try {
-      console.log("sebCheck assertSebIfRequired called", {
-        examId: exam?._id?.toString(),
-        token: exam?.token,
-        url: `${req.protocol}://${req.get("host")}${req.originalUrl}`,
-        ua: req.headers["user-agent"],
-        headers: Object.keys(req.headers).filter(k => /safeexam|user-agent|host|x-/i.test(k))
-      });
-    } catch (e) {
-      /* ignore logging errors */
+const sha256 = (value) =>
+  crypto.createHash("sha256").update(value, "utf8").digest("hex");
+
+function matchesHash(receivedHash, expectedHash) {
+  const receivedValue = String(receivedHash || "").trim().toLowerCase();
+  if (!/^[a-f\d]{64}$/.test(receivedValue)) return false;
+  const received = Buffer.from(receivedValue, "hex");
+  const expected = Buffer.from(expectedHash, "hex");
+  return received.length === expected.length &&
+    crypto.timingSafeEqual(received, expected);
+}
+
+function getRequestUrl(req) {
+  const forwardedHost = String(req.get("x-forwarded-host") || "")
+    .split(",", 1)[0]
+    .trim();
+  const forwardedProtocol = String(req.get("x-forwarded-proto") || "")
+    .split(",", 1)[0]
+    .trim()
+    .toLowerCase();
+
+  if (forwardedHost && ["http", "https"].includes(forwardedProtocol)) {
+    const forwardedOrigin = `${forwardedProtocol}://${forwardedHost}`;
+    if (resolveAllowedOrigins().includes(forwardedOrigin)) {
+      return `${forwardedOrigin}${req.originalUrl}`.split("#", 1)[0];
     }
   }
 
-  const ua = req.headers["user-agent"] || "";
-  const hash = req.headers[SEB_HASH_HEADER];
+  return `${req.protocol}://${req.get("host")}${req.originalUrl}`.split("#", 1)[0];
+}
 
-  const looksLikeSeb = /SEB/i.test(ua);
+/**
+ * Validate SEB's documented Config Key hash and bind it to the authenticated
+ * student, exam, and (once started) the student's active submission.
+ */
+export async function assertSebIfRequired(exam, req, { allowUnbound = false } = {}) {
+  if (!exam?.security?.sebRequired) return null;
 
-  if (!looksLikeSeb && !hash) {
+  const userId = req.user?._id;
+  if (!userId || req.user?.role !== "student") {
+    throw new AppError("An authenticated student session is required for this SEB exam.", 403);
+  }
+
+  const launchToken = req.headers?.[SEB_LAUNCH_HEADER];
+  if (typeof launchToken !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(launchToken)) {
     throw new AppError(
-      "This exam must be opened using Safe Exam Browser.",
-      428 // Precondition Required
+      "Open this exam using the student-specific Safe Exam Browser configuration.",
+      428,
     );
   }
 
-  // If we have a configKey on file, require and verify the strong proof.
-  // (If sebConfigKey wasn't generated for some legacy exam, we fall back to
-  // the UA check only — but new exams always get one at creation time.)
-  if (exam.sebConfigKey) {
-    if (!hash) {
-      throw new AppError(
-        "Missing Safe Exam Browser verification header. Please open this exam using the provided .seb configuration file.",
-        403
-      );
-    }
+  const launchRecord = await ExamLaunchToken.findOne({
+    token: sha256(launchToken),
+    purpose: "seb",
+    audience: TOKEN_AUDIENCE,
+    action: TOKEN_ACTION,
+    examId: exam._id,
+    studentId: userId,
+    usedAt: { $ne: null },
+    expiresAt: { $gt: new Date() },
+  }).select("+sebConfigKey");
 
-    const fullUrl = `${req.protocol}://${req.get("host")}${req.originalUrl}`;
-    const expected = crypto
-      .createHash("sha256")
-      .update(fullUrl + exam.sebConfigKey)
-      .digest("hex");
-
-    // Some SEB versions hash the URL both with and without a trailing slash,
-    // or send a comma-separated list of candidate hashes if browserExamKey
-    // and configKey hashes are both enabled. Handle the comma-separated case
-    // defensively so a valid client isn't rejected on a formatting quirk.
-    const candidates = String(hash).split(",").map(h => h.trim());
-    if (!candidates.includes(expected)) {
-      throw new AppError(
-        "Safe Exam Browser verification failed for this exam. Please redownload the .seb configuration file from your instructor.",
-        403
-      );
-    }
+  if (!launchRecord?.sebConfigKey) {
+    throw new AppError("The Safe Exam Browser launch is invalid or expired.", 403);
   }
+
+  const submission = await Submission.findOne({
+    examId: exam._id,
+    studentId: userId,
+  }).select("+sebLaunchTokenId +sebConfigKey");
+
+  const launchBoundToDifferentAttempt =
+    (launchRecord.submissionId && !submission) ||
+    (submission &&
+      launchRecord.submissionId &&
+      String(launchRecord.submissionId) !== String(submission._id));
+  const submissionBoundToDifferentLaunch = submission &&
+    String(submission.sebLaunchTokenId || "") !== String(launchRecord._id);
+  const submissionHasDifferentConfig = submission &&
+    String(submission.sebConfigKey || "") !== String(launchRecord.sebConfigKey);
+  const launchNotBoundToSubmission = submission &&
+    String(launchRecord.submissionId || "") !== String(submission._id);
+
+  if (
+    launchBoundToDifferentAttempt ||
+    (submission &&
+      !allowUnbound &&
+      (
+        submissionBoundToDifferentLaunch ||
+        submissionHasDifferentConfig ||
+        launchNotBoundToSubmission
+      ))
+  ) {
+    throw new AppError("This Safe Exam Browser session is not bound to the active exam attempt.", 403);
+  }
+
+  const headerHash = req.headers?.[SEB_HASH_HEADER];
+  if (typeof headerHash !== "string" || !launchRecord.sebConfigKey) {
+    throw new AppError("Safe Exam Browser did not provide a valid configuration key.", 403);
+  }
+
+  const requestUrl = getRequestUrl(req);
+  const expectedHash = sha256(`${requestUrl}${launchRecord.sebConfigKey}`);
+  if (!matchesHash(headerHash, expectedHash)) {
+    throw new AppError(
+      "Safe Exam Browser verification failed. Download a new configuration from the exam page.",
+      403,
+    );
+  }
+
+  return launchRecord;
 }
 
-export { SEB_HASH_HEADER };
+export { SEB_HASH_HEADER, SEB_LAUNCH_HEADER };

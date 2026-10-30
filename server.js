@@ -1,7 +1,7 @@
+import './config/config.js';
 import express from 'express';
 import { connectDB } from './config/db.js';
 import passport from 'passport';
-import './config/config.js'
 import './config/passport.js';
 import apiRoutes from './routes/index.js';
 import Role from './model/userrole.js';
@@ -194,10 +194,6 @@ httpServer.on('error', (err) => {
   throw err;
 });
 
-httpServer.listen(port, "0.0.0.0", () => {
-  console.log(`Server is running on port ${port}`);
-});
-
 // ── Database + background services ───────────────────────────────────────────
 try {
   await connectDB();
@@ -226,7 +222,13 @@ try {
   }
 } catch (dbErr) {
   console.error("Database initialization failed during startup:", dbErr.message);
+  process.exitCode = 1;
+  throw dbErr;
 }
+
+httpServer.listen(port, "0.0.0.0", () => {
+  console.log(`Server is running on port ${port}`);
+});
 
 const shutdown = async (signal) => {
   console.log(`Received ${signal}; shutting down gracefully.`);

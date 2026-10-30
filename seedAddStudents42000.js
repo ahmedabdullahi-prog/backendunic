@@ -1,5 +1,5 @@
+import "./config/config.js";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import Registry from "./model/Registry.js";
 import User from "./model/User.js";
 import UniversityStudent from "./model/UniversityStudent.js";
@@ -7,13 +7,11 @@ import Teacher from "./model/Teacher.js";
 import Class from "./model/class.js";
 import Course from "./model/course.js";
 
-dotenv.config();
-
 const MONGO_URI = process.env.DATABASEURL;
 const TEACHER_REGISTRY_ID = process.env.TEACHER_REGISTRY_ID || "6a5b5c34de261436842b3c04";
 const STUDENT_START = Number(process.env.STUDENT_START) || 42000;
 const STUDENT_COUNT = Number(process.env.STUDENT_COUNT) || 45;
-const DEFAULT_PASSWORD = process.env.DEFAULT_PASSWORD || "Password123";
+const DEFAULT_PASSWORD = process.env.DEFAULT_PASSWORD?.trim();
 
 const padIds = (start, count) => {
   const ids = [];
@@ -67,6 +65,10 @@ const ensureUniversityStudent = async (reg, user) => {
 
 const run = async () => {
   try {
+    if (!DEFAULT_PASSWORD) {
+      throw new Error("Set DEFAULT_PASSWORD in backendunic/.env before running this seed script.");
+    }
+
     console.log("Connecting to MongoDB...");
     await mongoose.connect(MONGO_URI);
 

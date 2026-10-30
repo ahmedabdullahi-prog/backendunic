@@ -24,14 +24,14 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
   }
 
   const exam = await Exam.findById(examId)
-    .select("+sebConfigKey")
+    .select("-sebConfigKey")
     .populate({ path: "classId", select: "status" });
   if (!exam) throw new AppError("Exam not found.", 404);
   if (exam.security?.browserLock) {
     throw new AppError("This exam requires a managed browser lock that is not supported in a standard browser.", 428);
   }
 
-  assertSebIfRequired(exam, req);
+  await assertSebIfRequired(exam, req);
   await assertExamCurrentlyEnterable(exam);
   await assertStudentCanAccessExam(req.user, exam);
 

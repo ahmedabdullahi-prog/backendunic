@@ -13,16 +13,14 @@
  *
  * Usage: node seedT1.js
  */
+import "./config/config.js";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import Registry from "./model/Registry.js";
 import User from "./model/User.js";
 import UniversityStudent from "./model/UniversityStudent.js";
 import Teacher from "./model/Teacher.js";
 import Course from "./model/course.js";
 import Class from "./model/class.js";
-
-dotenv.config();
 
 const MONGO_URI = process.env.DATABASEURL || "mongodb://localhost:27017/E-LibraryTimeReservation";
 const DEFAULT_PASSWORD = "Password123";

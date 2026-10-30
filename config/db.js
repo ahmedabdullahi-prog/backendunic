@@ -5,7 +5,9 @@ import chalk from "chalk";
 
 export function validateDatabaseUrl(value) {
   if (typeof value !== "string" || !value.trim()) {
-    throw new Error("DATABASEURL is missing. Set it in Backend/.env to your MongoDB connection string.");
+    throw new Error(
+      "DATABASEURL is missing. Set it in backendunic/.env to your MongoDB connection string."
+    );
   }
 
   if (value !== value.trim() || /\s/.test(value)) {
@@ -54,7 +56,7 @@ export async function connectDB() {
         "\n Fix checklist:\n" +
           "  1. Atlas → Network Access → allow only the trusted client IPs\n" +
           "  2. Atlas → Database → confirm the cluster is not PAUSED\n" +
-          "  3. Set DATABASEURL in Backend/.env or the workspace-root .env\n" +
+          "  3. Set DATABASEURL in backendunic/.env\n" +
           "  4. Prefer mongodb+srv://... from the Atlas UI Connect button\n" +
           "  5. Restart the backend after fixing\n"
       )

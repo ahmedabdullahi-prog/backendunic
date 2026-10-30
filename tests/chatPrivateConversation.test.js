@@ -80,7 +80,11 @@ const makeRequest = (userId = OTHER_USER, role = "student") => ({
   user: { _id: CURRENT_USER, role },
 });
 
-const configureUsers = (privacyPrefs = { allowMessagesFrom: "groups" }) => {
+const configureUsers = (
+  privacyPrefs = { allowMessagesFrom: "groups" },
+  recipientRole = "student",
+  recipientUniversityId = "UNI-1"
+) => {
   mocks.userFind.mockReturnValue({
     select: vi.fn().mockReturnThis(),
     lean: vi.fn().mockResolvedValue([
@@ -96,6 +100,8 @@ const configureUsers = (privacyPrefs = { allowMessagesFrom: "groups" }) => {
         return Promise.resolve({
           _id: OTHER_USER,
           status: "active",
+          role: recipientRole,
+          universityId: recipientUniversityId,
           privacyPrefs,
         });
       }
@@ -128,7 +134,8 @@ describe("private conversation creation", () => {
   });
 
   it("reuses an existing conversation even if the recipient has closed new-message requests", async () => {
-    configureUsers({ allowMessagesFrom: "nobody" });
+    configureUsers({ allowMessagesFrom: "nobody" }, "teacher", "UNI-2");
+    mocks.sameUniversity.mockResolvedValue(false);
     mocks.conversationFindOne.mockResolvedValue(existingConversation);
     const response = makeResponse();
 
@@ -139,6 +146,7 @@ describe("private conversation creation", () => {
       conversation: { _id: CONVERSATION_ID, type: "private" },
     });
     expect(mocks.conversationCreate).not.toHaveBeenCalled();
+    expect(mocks.sameUniversity).not.toHaveBeenCalled();
   });
 
   it("finds and preserves a legacy conversation without a private key", async () => {
@@ -173,23 +181,25 @@ describe("private conversation creation", () => {
     expect(mocks.conversationCreate).not.toHaveBeenCalled();
   });
 
-  it("denies users whose verified records resolve to different institutions", async () => {
+  it.each([
+    ["student", "student", "UNI-2"],
+    ["student", "teacher", "UNI-2"],
+    ["teacher", "student", "UNI-2"],
+    ["teacher", "teacher", "UNI-2"],
+    ["admin", "student", "UNI-2"],
+    ["student", "student", null],
+    ["admin", "teacher", null],
+  ])("allows %s to message a %s with cross-institution or missing affiliation", async (
+    senderRole,
+    recipientRole,
+    recipientUniversityId
+  ) => {
+    configureUsers({ allowMessagesFrom: "groups" }, recipientRole, recipientUniversityId);
     mocks.sameUniversity.mockResolvedValue(false);
-    const response = makeResponse();
-
-    await getOrCreatePrivate(makeRequest(), response);
-
-    expect(response.statusCode).toBe(403);
-    expect(response.body.message).toBe("Chats are limited to your university");
-    expect(mocks.sameUniversity).toHaveBeenCalledWith([CURRENT_USER, OTHER_USER]);
-    expect(mocks.conversationCreate).not.toHaveBeenCalled();
-  });
-
-  it("creates a private conversation for users in the same canonical institution when policy allows it", async () => {
     mocks.groupExists.mockResolvedValue(true);
     const response = makeResponse();
 
-    await getOrCreatePrivate(makeRequest(), response);
+    await getOrCreatePrivate(makeRequest(OTHER_USER, senderRole), response);
 
     expect(mocks.conversationCreate).toHaveBeenCalledWith(expect.objectContaining({
       type: "private",
@@ -200,6 +210,7 @@ describe("private conversation creation", () => {
       success: true,
       conversation: { _id: CONVERSATION_ID },
     });
+    expect(mocks.sameUniversity).not.toHaveBeenCalled();
   });
 
   it("recovers a concurrent create through the unique private key", async () => {

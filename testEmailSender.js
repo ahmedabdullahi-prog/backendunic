@@ -2,8 +2,7 @@
 // Quick test to verify SMTP configuration and email sending
 // Run: node testEmailSender.js
 
-import dotenv from "dotenv";
-dotenv.config();
+import "./config/config.js";
 
 import {
     sendReservation15minEmail,
@@ -19,11 +18,13 @@ const testEmails = async () => {
     console.log("📧 ═══════════════════════════════════════════════════════════\n");
 
     console.log("🔍 SMTP Configuration:");
-    console.log(`  Host: ${process.env.SMTP_HOST}`);
-    console.log(`  Port: ${process.env.SMTP_PORT}`);
-    console.log(`  Secure: ${process.env.SMTP_SECURE}`);
-    console.log(`  User: ${process.env.SMTP_USER}`);
-    console.log(`  From: ${process.env.SMTP_FROM}\n`);
+    console.log("  SMTP configuration:", {
+      hostConfigured: Boolean(process.env.SMTP_HOST),
+      portConfigured: Boolean(process.env.SMTP_PORT),
+      secureConfigured: Boolean(process.env.SMTP_SECURE),
+      credentialsConfigured: Boolean(process.env.SMTP_USER && process.env.SMTP_PASS),
+      senderConfigured: Boolean(process.env.SMTP_FROM || process.env.EMAIL_FROM),
+    });
 
     // Use your email to test
     const testEmail = process.env.SMTP_USER || "test@example.com";

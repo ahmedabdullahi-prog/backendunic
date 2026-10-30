@@ -1,7 +1,7 @@
+import "./config/config.js";
 import crypto from "crypto";
 import express from "express";
 import Docker from "dockerode";
-import dotenv from "dotenv";
 
 import {
   MAX_CODE_CHARS,
@@ -10,8 +10,6 @@ import {
   runCode,
   validateCodeRequest,
 } from "./services/CodeRunnerService.js";
-
-dotenv.config();
 
 const app = express();
 const port = Number(process.env.PORT || 8080);

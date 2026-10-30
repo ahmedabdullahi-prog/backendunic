@@ -51,6 +51,13 @@ const submissionSchema = new mongoose.Schema(
   {
     examId:    { type: mongoose.Schema.Types.ObjectId, ref: "Exam", required: true, index: true },
     studentId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    sebConfigKey: { type: String, select: false, default: null },
+    sebLaunchTokenId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ExamLaunchToken",
+      select: false,
+      default: null,
+    },
 
     answers: [answerSchema],
     questionOrder: {

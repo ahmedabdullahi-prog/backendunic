@@ -1,6 +1,7 @@
 node_modules
 .env
-.env.local
+.env.*
+!.env.example
 uploads
 # Prevents the Docker image tag (used as a bare filename by an old tooling bug) from being re-tracked
 exam-sandbox:latest
@@ -9,4 +10,3 @@ exam-sandbox:latest
 wert-75e49-firebase-adminsdk-fbsvc-169bacc576.json
 wert-75e49-firebase-adminsdk-fbsvc-4ee500f8e8.json
 *.json.key
-

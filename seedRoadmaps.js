@@ -1,10 +1,8 @@
 // seedRoadmaps.js — Run: npm run seed:roadmaps
+import "./config/config.js";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import Roadmap from "./model/Roadmap.js";
 import User from "./model/User.js";
-
-dotenv.config();
 
 const MONGO_URI =
   process.env.DATABASEURL ||
@@ -64,7 +62,7 @@ const DEMO_ROADMAPS = [
 const seed = async () => {
   try {
     await mongoose.connect(MONGO_URI);
-    console.log("Connected:", MONGO_URI);
+    console.log("Connected to MongoDB.");
 
     let author =
       (await User.findOne({ role: "teacher" })) ||

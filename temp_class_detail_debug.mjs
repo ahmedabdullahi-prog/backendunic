@@ -1,12 +1,11 @@
+import "./config/config.js";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import Class from "./model/class.js";
 import Course from "./model/course.js";
 import UniversityStudent from "./model/UniversityStudent.js";
 import Registry from "./model/Registry.js";
 import User from "./model/User.js";
 
-dotenv.config();
 const MONGO_URI = process.env.DATABASEURL;
 
 async function main(){

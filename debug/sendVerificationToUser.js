@@ -1,6 +1,4 @@
-import dotenv from "dotenv";
-dotenv.config();
-
+import "../config/config.js";
 import { verificationService } from "../services/verification.service.js";
 import { userRepository } from "../repositories/user.js";
 

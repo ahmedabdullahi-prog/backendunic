@@ -2,12 +2,10 @@
 // Run from Backend: node seedCommunityPosts.js
 // Creates 3 demo community posts about MVC controllers (skips if posts already exist).
 
+import "./config/config.js";
 import mongoose from "mongoose";
-import dotenv from "dotenv";
 import Post from "./model/Post.js";
 import User from "./model/User.js";
-
-dotenv.config();
 
 const MONGO_URI =
   process.env.DATABASEURL ||
@@ -52,7 +50,7 @@ const DEMO_POSTS = [
 const seed = async () => {
   try {
     await mongoose.connect(MONGO_URI);
-    console.log("Connected:", MONGO_URI);
+    console.log("Connected to MongoDB.");
 
     const existing = await Post.countDocuments();
     if (existing >= DEMO_POSTS.length) {
