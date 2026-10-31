@@ -33,11 +33,24 @@ The backend example configures:
 - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
 - `TURNSTILE_SECRET_KEY`
 - `JWT_SECRET`
+- `QR_SIGNING_SECRET` (required in production; keep it stable so existing QR
+  signatures remain valid across restarts)
 - Optional mail settings (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`,
   `SMTP_PASS`, `EMAIL_FROM`, and `EMAIL_FROM_NAME`)
 
 Replace only placeholder values in your private `.env`. Do not put secrets in the
 frontend environment file or commit either local environment file.
+
+Generate a 256-bit local QR signing secret with Node.js, then put the output in
+the backend `.env` as `QR_SIGNING_SECRET`:
+
+```sh
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+Keep the generated value private and stable. If it is unset in development, the
+backend creates a temporary secret and warns that QR signatures will not survive
+a restart.
 
 Start MongoDB locally using your operating system's service manager, or use a
 development-only MongoDB URI in `DATABASEURL`. For example, with a local MongoDB

@@ -27,6 +27,8 @@ describe("buildBookListQuery", () => {
                 { title: /math/i },
                 { author: /math/i },
                 { isbn: /math/i },
+                { bookIdentifier: /math/i },
+                { publisher: /math/i },
                 { category: /math/i },
             ],
             format: "both",
@@ -35,5 +37,17 @@ describe("buildBookListQuery", () => {
         });
         expect(result.pagination).toEqual({ page: 2, limit: 5 });
         expect(result.sort).toEqual({ title: 1 });
+    });
+
+    it("searches by book identifier", () => {
+        const result = buildBookListQuery({ search: "BK-100" });
+
+        expect(result.filter.$or).toContainEqual({ bookIdentifier: /BK-100/i });
+    });
+
+    it("searches by publisher", () => {
+        const result = buildBookListQuery({ search: "Northwind Press" });
+
+        expect(result.filter.$or).toContainEqual({ publisher: /Northwind Press/i });
     });
 });
