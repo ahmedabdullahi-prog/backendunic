@@ -141,7 +141,9 @@ describe("authenticated browser exam launch tokens", () => {
       action: "redeem-and-start",
       examId,
       studentId,
+      submissionId: null,
       sebConfigKey: expect.stringMatching(/^[a-f\d]{64}$/),
+      sebConfig: expect.stringContaining("<plist"),
       sebQuitUrl: expect.stringMatching(
         /^http:\/\/localhost:5173\/exam-session\/507f1f77bcf86cd799439011\?sebQuit=[A-Za-z0-9_-]{32}$/,
       ),
@@ -154,13 +156,34 @@ describe("authenticated browser exam launch tokens", () => {
     expect(stored.sebStartUrl)
       .toBe(`http://localhost:5173/exam-session/${examId}?sebLaunchToken=${configToken}`);
     expect(stored.launchExpiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 120_000);
+    expect(mocks.submissionFindOne).toHaveBeenCalledOnce();
+    expect(mocks.submissionFindOneAndUpdate).not.toHaveBeenCalled();
 
     mocks.tokenFindOne.mockReturnValueOnce({
       select: vi.fn().mockResolvedValue(stored),
     });
-    const config = await invoke(serveStudentSebConfig, {
-      params: { examId, launchToken: configToken },
-    });
+    const previousServingEnv = {
+      frontendUrl: process.env.FRONTEND_URL,
+      serverUrl: process.env.SERVER_URL,
+      quitPassword: process.env.SEB_QUIT_PASSWORD,
+    };
+    process.env.FRONTEND_URL = "https://changed.example";
+    process.env.SERVER_URL = "https://changed-api.example";
+    process.env.SEB_QUIT_PASSWORD = "changed-quit-password";
+    let config;
+    try {
+      config = await invoke(serveStudentSebConfig, {
+        params: { examId, launchToken: configToken },
+      });
+    } finally {
+      if (previousServingEnv.frontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = previousServingEnv.frontendUrl;
+      if (previousServingEnv.serverUrl === undefined) delete process.env.SERVER_URL;
+      else process.env.SERVER_URL = previousServingEnv.serverUrl;
+      if (previousServingEnv.quitPassword === undefined) delete process.env.SEB_QUIT_PASSWORD;
+      else process.env.SEB_QUIT_PASSWORD = previousServingEnv.quitPassword;
+    }
+    expect(config.body).toBe(stored.sebConfig);
     expect(config.body).toContain("<key>sendBrowserExamKey</key><true/>");
     expect(config.body).not.toContain("<key>sendConfigKey</key>");
     expect(config.body).toContain("<key>URLFilterEnable</key><true/>");
@@ -168,7 +191,16 @@ describe("authenticated browser exam launch tokens", () => {
     expect(config.body).toContain(stored.sebStartUrl);
     expect(config.body).toContain(`<key>quitURL</key><string>${stored.sebQuitUrl}</string>`);
     expect(config.body).toContain("<key>allowQuit</key><true/>");
-    expect(config.body).toContain("<key>quitPassword</key><string>123</string>");
+    const hashedQuitPassword = crypto
+      .createHash("sha256")
+      .update("123", "utf8")
+      .digest("hex")
+      .toUpperCase();
+    expect(config.body).toContain(
+      `<key>hashedQuitPassword</key><string>${hashedQuitPassword}</string>`,
+    );
+    expect(config.body).not.toContain("<key>quitPassword</key>");
+    expect(config.body).not.toContain("<string>123</string>");
     exam.security.sebRequired = false;
   });
 
@@ -250,6 +282,8 @@ describe("authenticated browser exam launch tokens", () => {
 
     expect(result.statusCode).toBe(201);
     expect(mocks.tokenCreate).toHaveBeenCalledOnce();
+    expect(mocks.tokenCreate.mock.calls[0][0].submissionId)
+      .toBe(existingSubmission._id);
     expect(mocks.submissionFindOneAndUpdate).not.toHaveBeenCalled();
     expect(existingSubmission.answers).toEqual([
       { questionId: "question-1", answer: "saved" },
@@ -304,6 +338,7 @@ describe("authenticated browser exam launch tokens", () => {
       _id: "new-launch",
       examId,
       studentId,
+      submissionId: existingSubmission._id,
       sebConfigKey: newKey,
       sebStartUrl: startUrl,
     };
@@ -391,6 +426,7 @@ describe("authenticated browser exam launch tokens", () => {
       _id: "new-launch",
       examId,
       studentId,
+      submissionId: existingSubmission._id,
       sebConfigKey: newKey,
       sebStartUrl: startUrl,
     };
@@ -456,6 +492,7 @@ describe("authenticated browser exam launch tokens", () => {
       _id: "seb-launch-record",
       examId,
       studentId,
+      submissionId: null,
       sebConfigKey: configKey,
       sebStartUrl: `https://exams.example/exam-session/${examId}`,
       usedAt: new Date(),
@@ -470,12 +507,14 @@ describe("authenticated browser exam launch tokens", () => {
       })
       .mockResolvedValueOnce({ ...launchRecord, submissionId: "submission-1" });
     const result = await invoke(redeemSebLaunchToken, {
+      user: null,
       body: { token },
       request: {
         protocol: "https",
         originalUrl: "/api/v1/exams/student/seb-launch-token/redeem",
         get: (name) => name === "host" ? "exams.example" : undefined,
         headers: {
+          "x-forwarded-proto": "https",
           "x-safeexambrowser-configkeyhash": crypto
             .createHash("sha256")
             .update(`${requestUrl}${configKey}`)
@@ -494,10 +533,34 @@ describe("authenticated browser exam launch tokens", () => {
     expect(result.res.cookie).toHaveBeenCalledWith(
       "sebExamSession",
       expect.any(String),
-      expect.objectContaining({ httpOnly: true, path: "/api" }),
+      expect.objectContaining({
+        httpOnly: true,
+        path: "/api",
+        secure: true,
+        sameSite: "none",
+      }),
     );
     expect(cookieCredential).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(mocks.submissionFindOneAndUpdate).toHaveBeenCalledOnce();
+    expect(mocks.submissionFindOneAndUpdate).toHaveBeenCalledWith(
+      { examId, studentId },
+      {
+        $setOnInsert: expect.objectContaining({
+          examId,
+          studentId,
+          startedAt: expect.any(Date),
+          sessionEndsAt: expect.any(Date),
+          status: "in-progress",
+          answers: [],
+          sebConfigKey: configKey,
+          sebLaunchTokenId: "seb-launch-record",
+        }),
+      },
+      expect.objectContaining({
+        upsert: true,
+        returnDocument: "after",
+        runValidators: true,
+      }),
+    );
     expect(mocks.tokenFindOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
         _id: "seb-launch-record",
@@ -511,6 +574,53 @@ describe("authenticated browser exam launch tokens", () => {
     expect(sessionUpdate.sebSessionTokenHash).not.toBe(cookieCredential);
     expect(result.body.data.sebSessionToken).toBeUndefined();
     expect(result.body.data.sessionEndsAt).toBeTruthy();
+    exam.security.sebRequired = false;
+  });
+
+  it("rejects a handoff issued for a different attempt before consuming it", async () => {
+    exam.security.sebRequired = true;
+    const configKey = "d".repeat(64);
+    const launchRecord = {
+      _id: "seb-launch-record",
+      examId,
+      studentId,
+      submissionId: "another-attempt",
+      sebConfigKey: configKey,
+      sebStartUrl: `https://exams.example/exam-session/${examId}`,
+    };
+    const existingSubmission = {
+      _id: "submission-current",
+      status: "in-progress",
+      sessionEndsAt: new Date(Date.now() + 60_000),
+      answers: [{ questionId: "question-1", answer: "saved" }],
+    };
+    const requestUrl = "https://exams.example/api/v1/exams/student/seb-launch-token/redeem";
+    mocks.submissionFindOne.mockReturnValue({
+      select: vi.fn().mockResolvedValue(existingSubmission),
+    });
+    mocks.tokenFindOne.mockReturnValueOnce({
+      select: vi.fn().mockResolvedValue(launchRecord),
+    });
+
+    await expect(invoke(redeemSebLaunchToken, {
+      body: { token: "h".repeat(43) },
+      request: {
+        protocol: "https",
+        originalUrl: "/api/v1/exams/student/seb-launch-token/redeem",
+        get: (name) => name === "host" ? "exams.example" : undefined,
+        headers: {
+          "x-safeexambrowser-configkeyhash": crypto
+            .createHash("sha256")
+            .update(`${requestUrl}${configKey}`)
+            .digest("hex"),
+        },
+      },
+    })).rejects.toMatchObject({ statusCode: 409 });
+
+    expect(mocks.tokenFindOneAndUpdate).not.toHaveBeenCalled();
+    expect(existingSubmission.answers).toEqual([
+      { questionId: "question-1", answer: "saved" },
+    ]);
     exam.security.sebRequired = false;
   });
 

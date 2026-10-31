@@ -13,7 +13,10 @@ vi.mock("../model/Submission.js", () => ({
   default: { findOne: mocks.submissionFindOne },
 }));
 
-const { assertSebIfRequired } = await import("../utils/sebCheck.js");
+const { assertSebConfigKey, assertSebIfRequired } =
+  await import("../utils/sebCheck.js");
+const { createSebSettings, getSebConfigKey } =
+  await import("../utils/Sebconfig.js");
 
 const examId = "507f1f77bcf86cd799439011";
 const studentId = "507f191e810c19729de860ea";
@@ -79,6 +82,42 @@ describe("SEB request verification", () => {
       status: "in-progress",
       sessionEndsAt: { $gt: expect.any(Date) },
     });
+  });
+
+  it("hashes the exact requested URL including its query and excluding fragments", async () => {
+    const req = request();
+    req.originalUrl = `${requestPath}?return=%2Fexam%2F#client-fragment`;
+    req.headers["x-safeexambrowser-configkeyhash"] = hash(
+      `https://exams.example${requestPath}?return=%2Fexam%2F${configKey}`,
+    );
+
+    await expect(assertSebIfRequired(
+      { _id: examId, security: { sebRequired: true } },
+      req,
+    )).resolves.toMatchObject({ _id: launchRecordId });
+  });
+
+  it("rejects a Config Key hash from a modified generated configuration", () => {
+    const settings = createSebSettings(
+      "https://exams.example/exam-session",
+      Buffer.from("verification-salt"),
+      ["https://www.unicores.tech"],
+    );
+    const expectedConfigKey = getSebConfigKey(settings);
+    const modifiedConfigKey = getSebConfigKey({
+      ...settings,
+      allowSpellCheck: true,
+    });
+    const req = request({
+      "x-safeexambrowser-configkeyhash": hash(
+        `${requestUrl}${modifiedConfigKey}`,
+      ),
+    });
+    req.sebExamLaunch.sebConfigKey = expectedConfigKey;
+
+    expect(modifiedConfigKey).not.toBe(expectedConfigKey);
+    expect(() => assertSebConfigKey(req.sebExamLaunch, req))
+      .toThrow("Safe Exam Browser verification failed");
   });
 
   it("rejects a request whose attempt was rebound after middleware session lookup", async () => {
@@ -183,7 +222,7 @@ describe("SEB request verification", () => {
       const log = JSON.stringify(warn.mock.calls[0][1]);
       const details = warn.mock.calls[0][1];
       expect(details).toMatchObject({
-        buildId: "seb-verification-diagnostics-2026-10-30.1",
+        buildId: "seb-config-key-seb-json-2026-10-31.1",
         stage: "config-key",
         reason: "INVALID_CONFIG_KEY",
         method: "POST",

@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import Submission from "../model/Submission.js";
 import { AppError } from "./AppError.js";
 const SEB_HASH_HEADER = "x-safeexambrowser-configkeyhash";
-export const SEB_DIAGNOSTIC_BUILD_ID = "seb-verification-diagnostics-2026-10-30.1";
+export const SEB_DIAGNOSTIC_BUILD_ID = "seb-config-key-seb-json-2026-10-31.1";
 
 const sha256 = (value) =>
   crypto.createHash("sha256").update(value, "utf8").digest("hex");

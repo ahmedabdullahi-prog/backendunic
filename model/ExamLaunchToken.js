@@ -15,6 +15,7 @@ const examLaunchTokenSchema = new mongoose.Schema(
     studentId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
     submissionId: { type: mongoose.Schema.Types.ObjectId, ref: "Submission", default: null, index: true },
     sebConfigKey: { type: String, select: false, default: null },
+    sebConfig: { type: String, select: false, default: null },
     sebConfigSalt: { type: String, select: false, default: null },
     sebStartUrl: { type: String, select: false, default: null },
     sebQuitUrl: { type: String, select: false, default: null },

@@ -33,22 +33,52 @@ const escapeXml = (value) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
 
+const compareSebSettingKeys = new Intl.Collator("en-US", {
+  sensitivity: "variant",
+}).compare;
+
 function sortSettings(value) {
   if (Array.isArray(value)) return value.map(sortSettings);
   if (Buffer.isBuffer(value)) return value.toString("base64");
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(
     Object.keys(value)
-      .sort()
+      .filter((key) => key.toLowerCase() !== "originatorversion")
+      .filter((key) => {
+        const child = value[key];
+        return !(
+          child &&
+          typeof child === "object" &&
+          !Array.isArray(child) &&
+          !Buffer.isBuffer(child) &&
+          Object.keys(child).length === 0
+        );
+      })
+      .sort(compareSebSettingKeys)
       .map((key) => [key, sortSettings(value[key])]),
   );
 }
 
+function serializeSebJsonValue(value) {
+  // Match SEB's invariant-culture ordering and unescaped setting-string serialization.
+  if (typeof value === "string") return `"${value}"`;
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") return String(value);
+  if (value === null) return '""';
+  if (Array.isArray(value)) {
+    return `[${value.map(serializeSebJsonValue).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort(compareSebSettingKeys)
+      .map((key) => `"${key}":${serializeSebJsonValue(value[key])}`)
+      .join(",")}}`;
+  }
+  throw new TypeError("Unsupported Safe Exam Browser setting value.");
+}
+
 function serializeSebJson(settings) {
-  const hashedSettings = Object.fromEntries(
-    Object.entries(settings).filter(([key]) => key !== "originatorVersion"),
-  );
-  return JSON.stringify(sortSettings(hashedSettings));
+  return serializeSebJsonValue(sortSettings(settings));
 }
 
 function escapeRegex(value) {
@@ -114,7 +144,13 @@ export function createSebSettings(
     settings.quitURL = quitUrl;
     settings.quitURLConfirm = false;
   }
-  if (quitPassword) settings.quitPassword = quitPassword;
+  if (quitPassword) {
+    settings.hashedQuitPassword = crypto
+      .createHash("sha256")
+      .update(quitPassword, "utf8")
+      .digest("hex")
+      .toUpperCase();
+  }
   return settings;
 }
 
@@ -141,8 +177,7 @@ function plistValue(value) {
   return `<string>${escapeXml(value)}</string>`;
 }
 
-export function buildSebPlist(startUrl, examKeySalt, configuredOrigins, quitUrl, quitPassword) {
-  const settings = createSebSettings(startUrl, examKeySalt, configuredOrigins, quitUrl, quitPassword);
+export function buildSebPlistFromSettings(settings) {
   const entries = Object.entries(settings)
     .map(([key, value]) => `  <key>${escapeXml(key)}</key>${plistValue(value)}`)
     .join("\n");
@@ -154,6 +189,32 @@ export function buildSebPlist(startUrl, examKeySalt, configuredOrigins, quitUrl,
 ${entries}
 </dict>
 </plist>`;
+}
+
+export function createSebConfig(
+  startUrl,
+  examKeySalt,
+  configuredOrigins,
+  quitUrl,
+  quitPassword,
+) {
+  const settings = createSebSettings(
+    startUrl,
+    examKeySalt,
+    configuredOrigins,
+    quitUrl,
+    quitPassword,
+  );
+  return {
+    configKey: getSebConfigKey(settings),
+    plist: buildSebPlistFromSettings(settings),
+    settings,
+  };
+}
+
+export function buildSebPlist(startUrl, examKeySalt, configuredOrigins, quitUrl, quitPassword) {
+  const settings = createSebSettings(startUrl, examKeySalt, configuredOrigins, quitUrl, quitPassword);
+  return buildSebPlistFromSettings(settings);
 }
 
 export function toSebDeepLink(httpUrl) {

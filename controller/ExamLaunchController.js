@@ -12,10 +12,8 @@ import {
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
 import {
-  buildSebPlist,
-  createSebSettings,
+  createSebConfig,
   getSebQuitPassword,
-  getSebConfigKey,
   toSebDeepLink,
 } from "../utils/Sebconfig.js";
 import { getFrontendUrl } from "../utils/getFrontendUrl.js";
@@ -171,8 +169,13 @@ export const downloadStudentSebConfig = catchAsync(async (req, res) => {
   const examKeySalt = crypto.randomBytes(32);
   const configuredOrigins = [process.env.SERVER_URL, process.env.FRONTEND_URL];
   const quitPassword = getSebQuitPassword();
-  const settings = createSebSettings(startUrl, examKeySalt, configuredOrigins, quitUrl, quitPassword);
-  const configKey = getSebConfigKey(settings);
+  const sebConfig = createSebConfig(
+    startUrl,
+    examKeySalt,
+    configuredOrigins,
+    quitUrl,
+    quitPassword,
+  );
 
   await ExamLaunchToken.create({
     token: crypto.createHash("sha256").update(token).digest("hex"),
@@ -181,7 +184,9 @@ export const downloadStudentSebConfig = catchAsync(async (req, res) => {
     action: TOKEN_ACTION,
     examId: exam._id,
     studentId: req.user._id,
-    sebConfigKey: configKey,
+    submissionId: submission?._id ?? null,
+    sebConfigKey: sebConfig.configKey,
+    sebConfig: sebConfig.plist,
     sebConfigSalt: examKeySalt.toString("base64"),
     sebStartUrl: startUrl,
     sebQuitUrl: quitUrl,
@@ -234,7 +239,7 @@ export const serveStudentSebConfig = catchAsync(async (req, res) => {
     examId,
     usedAt: null,
     launchExpiresAt: { $gt: now },
-  }).select("+sebConfigKey +sebConfigSalt +sebStartUrl +sebQuitUrl");
+  }).select("+sebConfigKey +sebConfig");
   if (!launchRecord) {
     throw new AppError("This Safe Exam Browser configuration link has expired or was already used. Request a fresh launch from UniCORE.", 410);
   }
@@ -244,29 +249,13 @@ export const serveStudentSebConfig = catchAsync(async (req, res) => {
   if (!exam.security?.sebRequired) {
     throw new AppError("This exam no longer requires Safe Exam Browser.", 403);
   }
-
-  const salt = Buffer.from(launchRecord.sebConfigSalt || "", "base64");
-  const quitPassword = getSebQuitPassword();
-  const settings = createSebSettings(
-    launchRecord.sebStartUrl,
-    salt,
-    [process.env.SERVER_URL, process.env.FRONTEND_URL],
-    launchRecord.sebQuitUrl,
-    quitPassword,
-  );
-  if (!salt.length || getSebConfigKey(settings) !== launchRecord.sebConfigKey) {
+  if (!launchRecord.sebConfig || !launchRecord.sebConfigKey) {
     throw new AppError("The Safe Exam Browser configuration could not be verified.", 503);
   }
 
   res.setHeader("Content-Type", "application/x-safeexambrowser-config");
   res.setHeader("Content-Disposition", `attachment; filename="exam-${exam._id}.seb"`);
-  return res.send(buildSebPlist(
-    launchRecord.sebStartUrl,
-    salt,
-    [process.env.SERVER_URL, process.env.FRONTEND_URL],
-    launchRecord.sebQuitUrl,
-    quitPassword,
-  ));
+  return res.send(launchRecord.sebConfig);
 });
 
 export const redeemSebLaunchToken = catchAsync(async (req, res) => {
@@ -328,6 +317,15 @@ export const redeemSebLaunchToken = catchAsync(async (req, res) => {
     now,
     true,
   );
+  if (
+    String(issued.submissionId || "") !==
+    String(existingSubmission?._id || "")
+  ) {
+    throw new AppError(
+      "This Safe Exam Browser launch is bound to a different exam attempt. Request a fresh launch from UniCORE.",
+      409,
+    );
+  }
   if (!exam.security?.sebRequired) {
     throw new AppError("This exam no longer requires Safe Exam Browser.", 403);
   }
