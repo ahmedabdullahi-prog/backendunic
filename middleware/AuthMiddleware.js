@@ -4,6 +4,7 @@ import { userRepository } from "../repositories/user.js";
 import AppError from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
 import { clearAuthCookies, getAuthCookieOptions } from "../utils/cookies.js";
+import { logAuthDiagnostic } from "../utils/authDiagnostics.js";
 
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
 
@@ -24,26 +25,59 @@ export const protect = catchAsync(async (req, res, next) => {
     const accessToken = bearerToken || req.cookies?.accessToken;
 
     if (!accessToken) {
+        logAuthDiagnostic({
+            req,
+            middleware: "protect",
+            outcome: "rejected",
+            reason: "MISSING_ACCESS_TOKEN",
+        });
         throw new AppError("You are not logged in.", 401);
     }
 
     const decoded = tokenService.verifyAccessToken(accessToken);
 
     if (!decoded) {
+        logAuthDiagnostic({
+            req,
+            middleware: "protect",
+            outcome: "rejected",
+            reason: "ACCESS_TOKEN_REJECTED",
+        });
         throw new AppError("Access token expired.", 401);
     }
 
     const user = await userRepository.findById(decoded.id);
 
     if (!user) {
+        logAuthDiagnostic({
+            req,
+            middleware: "protect",
+            outcome: "rejected",
+            reason: "USER_NOT_FOUND",
+        });
         throw new AppError("User not found.", 401);
     }
 
     if (user.status !== "active") {
+        logAuthDiagnostic({
+            req,
+            middleware: "protect",
+            outcome: "rejected",
+            reason: "ACCOUNT_NOT_ACTIVE",
+        });
         throw new AppError(`Account is ${user.status}`, 403);
     }
     req.user = user;
     req.user = user;
+
+    if (/\/(?:api\/v1\/)?(?:exams|teacher)(?:\/|$)/i.test(req.originalUrl || "")) {
+        logAuthDiagnostic({
+            req,
+            middleware: "protect",
+            outcome: "accepted",
+            reason: "ACCESS_TOKEN_VALID",
+        });
+    }
 
     next();
 });

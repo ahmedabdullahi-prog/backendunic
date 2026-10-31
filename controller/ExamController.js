@@ -674,6 +674,7 @@ export const startExamSession = catchAsync(async (req, res) => {
     throw new AppError("You have already submitted this exam", 403);
   }
 
+  const recoveredExistingAttempt = Boolean(submission);
   const createQuestionOrder = () => {
     const questionIds = exam.questions.map((question) => question._id);
     if (!exam.security?.shuffleQuestions) return questionIds;
@@ -816,6 +817,22 @@ export const startExamSession = catchAsync(async (req, res) => {
       attemptId: String(submission._id),
     });
   }
+
+  console.info("[exam session]", {
+    environment: process.env.NODE_ENV === "production" ||
+      process.env.RENDER === "true" ||
+      process.env.VERCEL === "1" ||
+      Boolean(process.env.WEBSITE_SITE_NAME || process.env.WEBSITE_INSTANCE_ID)
+      ? "production"
+      : "development",
+    backendVersion: process.env.BUILD_VERSION || process.env.npm_package_version || "1.1",
+    method: req.method,
+    route: "/api/v1/exams/student/:examId/start",
+    result: recoveredExistingAttempt ? "recovered-existing-attempt" : "created-attempt",
+    examId: String(exam._id),
+    attemptId: String(submission._id),
+    status: submission.status,
+  });
 
   const questionsById = new Map(
     exam.questions.map((question) => [String(question._id), question]),

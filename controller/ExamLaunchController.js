@@ -190,6 +190,14 @@ export const downloadStudentSebConfig = catchAsync(async (req, res) => {
     usedAt: null,
   });
 
+  console.info("[SEB launch]", {
+    stage: "handoff-issuance",
+    reason: "issued",
+    examId: String(exam._id),
+    attemptId: String(submission?._id || ""),
+    expiresAt: launchExpiresAt,
+  });
+
   await AuditLog.create({
     userId: req.user._id,
     action: "seb_exam_config_issued",
@@ -536,6 +544,13 @@ export const redeemSebLaunchToken = catchAsync(async (req, res) => {
     performedBy: student._id,
   });
 
+  console.info("[SEB launch]", {
+    stage: "handoff-validation",
+    reason: "redeemed",
+    examId: String(exam._id),
+    attemptId: String(submission._id),
+  });
+
   return res.status(200).json({
     success: true,
     data: {
@@ -585,6 +600,14 @@ export const createBrowserExamLaunchToken = catchAsync(async (req, res) => {
     action: "browser_exam_launch_token_issued",
     details: { examId: String(exam._id), expiresAt },
     performedBy: req.user._id,
+  });
+
+  console.info("[browser exam handoff]", {
+    stage: "issuance",
+    result: "issued",
+    examId: String(exam._id),
+    attemptId: String(submission?._id || ""),
+    expiresAt,
   });
 
   return res.status(201).json({
@@ -675,6 +698,13 @@ export const redeemBrowserExamLaunchToken = catchAsync(async (req, res) => {
       attemptStatus: submission?.status || null,
     },
     performedBy: req.user._id,
+  });
+
+  console.info("[browser exam handoff]", {
+    stage: "redemption",
+    result: "redeemed",
+    examId: String(exam._id),
+    attemptId: String(submission?._id || ""),
   });
 
   return res.status(200).json({

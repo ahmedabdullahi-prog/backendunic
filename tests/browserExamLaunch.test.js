@@ -172,6 +172,53 @@ describe("authenticated browser exam launch tokens", () => {
     exam.security.sebRequired = false;
   });
 
+  it("uses the production frontend exam route as startURL and keeps the config endpoint separate", async () => {
+    const previousEnv = {
+      nodeEnv: process.env.NODE_ENV,
+      websiteSiteName: process.env.WEBSITE_SITE_NAME,
+      clientUrl: process.env.CLIENT_URL,
+      frontendUrl: process.env.FRONTEND_URL,
+      serverUrl: process.env.SERVER_URL,
+      quitPassword: process.env.SEB_QUIT_PASSWORD,
+    };
+    delete process.env.NODE_ENV;
+    process.env.WEBSITE_SITE_NAME = "unicore-api";
+    process.env.CLIENT_URL = "https://www.unicores.tech";
+    process.env.FRONTEND_URL = "https://www.unicores.tech";
+    process.env.SERVER_URL = "https://api.unicores.tech";
+    process.env.SEB_QUIT_PASSWORD = "production-quit-password";
+    exam.security.sebRequired = true;
+
+    try {
+      const response = await invoke(downloadStudentSebConfig, {
+        body: { token: "MIDTERM-2026" },
+      });
+      const stored = mocks.tokenCreate.mock.calls[0][0];
+      const launchToken = response.body.data.launchUrl.match(/seb-config\/([A-Za-z0-9_-]{43})$/)?.[1];
+
+      expect(stored.sebStartUrl)
+        .toMatch(new RegExp(`^https://www\\.unicores\\.tech/exam-session/${examId}\\?sebLaunchToken=`));
+      expect(response.body.data.launchUrl)
+        .toMatch(/^sebs:\/\/www\.unicores\.tech\/api\/v1\/exams\/student\//);
+      expect(response.body.data.launchUrl).not.toContain("/exam-session/");
+      expect(launchToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    } finally {
+      exam.security.sebRequired = false;
+      if (previousEnv.nodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousEnv.nodeEnv;
+      if (previousEnv.websiteSiteName === undefined) delete process.env.WEBSITE_SITE_NAME;
+      else process.env.WEBSITE_SITE_NAME = previousEnv.websiteSiteName;
+      if (previousEnv.clientUrl === undefined) delete process.env.CLIENT_URL;
+      else process.env.CLIENT_URL = previousEnv.clientUrl;
+      if (previousEnv.frontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = previousEnv.frontendUrl;
+      if (previousEnv.serverUrl === undefined) delete process.env.SERVER_URL;
+      else process.env.SERVER_URL = previousEnv.serverUrl;
+      if (previousEnv.quitPassword === undefined) delete process.env.SEB_QUIT_PASSWORD;
+      else process.env.SEB_QUIT_PASSWORD = previousEnv.quitPassword;
+    }
+  });
+
   it("allows a fresh launch for an unconnected attempt without replacing its answers", async () => {
     exam.security.sebRequired = true;
     const previousKey = "e".repeat(64);

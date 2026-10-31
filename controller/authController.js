@@ -9,6 +9,7 @@ import AppError from "../utils/AppError.js";
 import User from "../model/User.js";
 import fs from "fs";
 import { deleteCloudinaryResource } from "../utils/cloudinaryFiles.js";
+import { logAuthDiagnostic } from "../utils/authDiagnostics.js";
 
 // ─── Register ────────────────────────────────────────────────────────────────
 export const register = catchAsync(async (req, res) => {
@@ -97,6 +98,12 @@ export const me = catchAsync(async (req, res) => {
 export const refreshToken = catchAsync(async (req, res) => {
   const refreshToken = req.cookies.refreshToken;
   if (!refreshToken) {
+    logAuthDiagnostic({
+      req,
+      middleware: "refreshToken",
+      outcome: "rejected",
+      reason: "MISSING_REFRESH_TOKEN",
+    });
     clearAuthCookies(res, req);
     throw new AppError("Session expired. Please log in again.", 401);
   }
@@ -111,12 +118,24 @@ export const refreshToken = catchAsync(async (req, res) => {
   try {
     rotatedTokens = await authService.rotateRefreshToken(refreshToken, device, ip);
   } catch (err) {
+    logAuthDiagnostic({
+      req,
+      middleware: "refreshToken",
+      outcome: "rejected",
+      reason: err.statusCode === 401 ? "REFRESH_TOKEN_REJECTED" : "REFRESH_FAILED",
+    });
     if (err.statusCode === 401) clearAuthCookies(res, req);
     throw err;
   }
 
   const { accessToken, refreshToken: newRefreshToken } = rotatedTokens;
   setAuthCookies(res, accessToken, newRefreshToken, req);
+  logAuthDiagnostic({
+    req,
+    middleware: "refreshToken",
+    outcome: "accepted",
+    reason: "REFRESH_SUCCEEDED",
+  });
 
   return res.status(200).json(
     formatResponse(true, "Token refreshed successfully.", { accessToken })

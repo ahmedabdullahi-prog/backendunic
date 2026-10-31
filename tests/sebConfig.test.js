@@ -4,9 +4,17 @@ import {
   createSebSettings,
   getSebConfigKey,
   getSebQuitPassword,
+  toSebDeepLink,
 } from "../utils/Sebconfig.js";
 
 describe("Safe Exam Browser configuration", () => {
+  it("uses SEB's protocol handler for secure and local configuration URLs", () => {
+    expect(toSebDeepLink("https://www.unicores.tech/api/v1/exams/config.seb"))
+      .toBe("sebs://www.unicores.tech/api/v1/exams/config.seb");
+    expect(toSebDeepLink("http://localhost:5173/api/v1/exams/config.seb"))
+      .toBe("seb://localhost:5173/api/v1/exams/config.seb");
+  });
+
   it("uses the documented sorted SEB-JSON Config Key checksum", () => {
     const settings = {
       startURL: "https://exams.example/exam",

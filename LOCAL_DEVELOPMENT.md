@@ -224,6 +224,28 @@ unencrypted generated configuration can inspect its settings; use the protected,
 short-lived launch endpoint and do not distribute generated configurations
 publicly.
 
+For Azure App Service, set the backend application settings explicitly:
+
+```text
+NODE_ENV=production
+FRONTEND_URL=https://www.unicores.tech
+SERVER_URL=https://api.unicores.tech
+COOKIE_DOMAIN=.unicores.tech
+COOKIE_SECURE=true
+COOKIE_SAMESITE=none
+BUILD_VERSION=<deployed commit or release identifier>
+```
+
+Keep the existing production JWT/database settings and `SEB_QUIT_PASSWORD`
+configured as backend-only secrets. The API enables credentialed CORS only for
+the production UniCORE frontend origins. In the production frontend build, use
+`VITE_API_BASE_URL=https://api.unicores.tech/api/v1`; exam calls continue through
+the frontend proxy so SEB's request URL stays on the configured frontend origin.
+Local development continues to use `FRONTEND_URL=http://localhost:5173`,
+`SERVER_URL=http://localhost:8080`, and
+`VITE_API_BASE_URL=http://localhost:8080/api/v1`; do not copy production values
+into local env files or localhost values into the production deployment.
+
 To check the native quit setting locally, launch an SEB exam, press `Ctrl+Q`
 (or use SEB's Quit/Exit command), enter `123`, and confirm SEB closes. Repeat
 with an incorrect password and confirm SEB stays open. This test exercises SEB's

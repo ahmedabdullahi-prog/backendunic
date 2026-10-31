@@ -112,8 +112,16 @@ export function logSebDiagnostic({
     req.res?.setHeader?.("X-UniCORE-SEB-Diagnostic-Build", SEB_DIAGNOSTIC_BUILD_ID);
   }
 
-  console.warn("[SEB verification]", {
+  const logger = details.result === "accepted" ? console.info : console.warn;
+  logger("[SEB verification]", {
     buildId: SEB_DIAGNOSTIC_BUILD_ID,
+    environment: process.env.NODE_ENV === "production" ||
+      process.env.RENDER === "true" ||
+      process.env.VERCEL === "1" ||
+      Boolean(process.env.WEBSITE_SITE_NAME || process.env.WEBSITE_INSTANCE_ID)
+      ? "production"
+      : "development",
+    backendVersion: process.env.BUILD_VERSION || process.env.npm_package_version || "1.1",
     stage,
     reason,
     method: req.method || null,
@@ -252,6 +260,21 @@ export function assertSebConfigKey(launchRecord, req) {
       403,
     );
   }
+
+  logSebDiagnostic({
+    stage: "config-key",
+    reason: "CONFIG_KEY_VALID",
+    launchRecord,
+    req,
+    result: "accepted",
+    expectedConfigKeyCalculated: true,
+    expectedHeaderName: SEB_HASH_HEADER,
+    receivedHashFingerprint: getHashFingerprint(headerHash),
+    expectedHashFingerprint: getHashFingerprint(expectedHash),
+    receivedHashMatchesExpected: true,
+    expectedRequestOrigin: new URL(requestUrl).origin,
+    expectedRequestPath: new URL(requestUrl).pathname,
+  });
 }
 
 /**

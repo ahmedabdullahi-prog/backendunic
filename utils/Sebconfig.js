@@ -157,7 +157,7 @@ ${entries}
 }
 
 export function toSebDeepLink(httpUrl) {
-  if (httpUrl.startsWith("https://")) return `sebs://${httpUrl.slice("https://".length)}`;
-  if (httpUrl.startsWith("http://")) return `seb://${httpUrl.slice("http://".length)}`;
+  if (/^https:\/\//i.test(httpUrl)) return `sebs://${httpUrl.slice("https://".length)}`;
+  if (/^http:\/\//i.test(httpUrl)) return `seb://${httpUrl.slice("http://".length)}`;
   return httpUrl;
 }

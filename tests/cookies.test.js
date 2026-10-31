@@ -8,6 +8,9 @@ describe('auth cookie configuration', () => {
     delete process.env.COOKIE_SAMESITE;
     delete process.env.COOKIE_DOMAIN;
     delete process.env.RENDER;
+    delete process.env.SERVER_URL;
+    delete process.env.WEBSITE_SITE_NAME;
+    delete process.env.WEBSITE_INSTANCE_ID;
   });
 
   it('uses secure cross-site cookies in production', async () => {
@@ -58,6 +61,35 @@ expect(options.domain).toBe('.unicores.tech');  });
 
     const refreshCookieCall = res.cookie.mock.calls.find(([name]) => name === 'refreshToken');
     expect(refreshCookieCall[2].domain).toBe('.unicores.tech');
+  });
+
+  it('shares production cookies with the frontend when Azure omits SERVER_URL', async () => {
+    process.env.WEBSITE_SITE_NAME = 'unicore-api';
+
+    const { setAuthCookies } = await import('../utils/cookies.js');
+    const res = { cookie: vi.fn(), clearCookie: vi.fn() };
+
+    setAuthCookies(res, 'access-token', 'refresh-token', {
+      secure: true,
+      headers: { host: 'api.unicores.tech' },
+    });
+
+    const accessCookie = res.cookie.mock.calls.find(([name]) => name === 'accessToken');
+    const refreshCookie = res.cookie.mock.calls.find(([name]) => name === 'refreshToken');
+    expect(accessCookie[2]).toMatchObject({
+      domain: '.unicores.tech',
+      httpOnly: true,
+      path: '/',
+      sameSite: 'none',
+      secure: true,
+    });
+    expect(refreshCookie[2]).toMatchObject({
+      domain: '.unicores.tech',
+      httpOnly: true,
+      path: '/',
+      sameSite: 'none',
+      secure: true,
+    });
   });
 
   it('does not apply a production cookie domain to localhost requests', async () => {
@@ -163,6 +195,34 @@ expect(options.domain).toBe('.unicores.tech');  });
 
     expect(res.clearCookie).toHaveBeenCalledWith('accessToken', expect.objectContaining({ domain: '.unicores.site', path: '/' }));
     expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', expect.objectContaining({ domain: '.unicores.site', path: '/' }));
-    expect(res.clearCookie).toHaveBeenCalledTimes(2);
+    expect(res.clearCookie).toHaveBeenCalledWith('accessToken', expect.not.objectContaining({ domain: expect.anything() }));
+    expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', expect.not.objectContaining({ domain: expect.anything() }));
+    expect(res.clearCookie).toHaveBeenCalledTimes(4);
+  });
+
+  it('removes legacy host-only production cookies before setting shared-domain cookies', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.SERVER_URL = 'https://api.unicores.tech';
+
+    const { setAuthCookies } = await import('../utils/cookies.js');
+    const res = { cookie: vi.fn(), clearCookie: vi.fn() };
+
+    setAuthCookies(res, 'new-access-token', 'new-refresh-token', {
+      secure: true,
+      headers: { host: 'api.unicores.tech' },
+    });
+
+    expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', expect.not.objectContaining({ domain: expect.anything() }));
+    expect(res.clearCookie).toHaveBeenCalledWith('accessToken', expect.not.objectContaining({ domain: expect.anything() }));
+    expect(res.cookie).toHaveBeenCalledWith(
+      'accessToken',
+      'new-access-token',
+      expect.objectContaining({ domain: '.unicores.tech' }),
+    );
+    expect(res.cookie).toHaveBeenCalledWith(
+      'refreshToken',
+      'new-refresh-token',
+      expect.objectContaining({ domain: '.unicores.tech' }),
+    );
   });
 });

@@ -89,6 +89,19 @@ describe("resolveFrontendUrl", () => {
         })).toBe("https://www.unicores.tech");
     });
 
+    it("uses the canonical frontend URL for Azure when NODE_ENV is unset", () => {
+        expect(resolveFrontendUrl({
+            WEBSITE_SITE_NAME: "unicore-api",
+        })).toBe("https://www.unicores.tech");
+    });
+
+    it("canonicalizes the apex production domain to the configured frontend host", () => {
+        expect(resolveFrontendUrl({
+            NODE_ENV: "production",
+            FRONTEND_URL: "https://unicores.tech",
+        })).toBe("https://www.unicores.tech");
+    });
+
     it("rejects unapproved frontend domains in production", () => {
         expect(() => resolveFrontendUrl({
             NODE_ENV: "production",

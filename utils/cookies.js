@@ -28,11 +28,18 @@ export const getAuthCookieOptions = (extra = {}, req = null) => {
 
   if (isProduction && !isLocalRequest) {
     domain = process.env.COOKIE_DOMAIN?.trim() || undefined;
-    if (!domain && process.env.SERVER_URL) {
-      const serverHost = new URL(process.env.SERVER_URL).hostname.toLowerCase();
-      domain = [".unicores.tech"].find(
-        (candidate) => serverHost === candidate.slice(1) || serverHost.endsWith(candidate)
-      );
+    if (!domain) {
+      const hosts = [requestHost];
+      if (process.env.SERVER_URL) {
+        try {
+          hosts.push(new URL(process.env.SERVER_URL).hostname.toLowerCase());
+        } catch {
+          // A malformed optional URL must not prevent the request host check.
+        }
+      }
+      if (hosts.some((host) => host === "unicores.tech" || host.endsWith(".unicores.tech"))) {
+        domain = ".unicores.tech";
+      }
     }
   }
 
@@ -83,10 +90,17 @@ export const setRefreshTokenCookie = (res, refreshToken, req = null) => {
 
 /**
  * Set both auth cookies.
- * IMPORTANT: do NOT clear cookies first — clear+set in the same response can
- * race in some browsers and drop the new refreshToken, forcing re-login on refresh.
+ * Clear a legacy host-only scope when migrating to shared production cookies;
+ * clearing and resetting the same scope in one response can drop the new cookie.
  */
 export const setAuthCookies = (res, accessToken, refreshToken, req = null) => {
+  const options = getAuthCookieOptions({}, req);
+  if (options.domain) {
+    const hostOnlyOptions = { ...options };
+    delete hostOnlyOptions.domain;
+    res.clearCookie("refreshToken", hostOnlyOptions);
+    res.clearCookie("accessToken", hostOnlyOptions);
+  }
   setAccessTokenCookie(res, accessToken, req);
   setRefreshTokenCookie(res, refreshToken, req);
 };
@@ -96,4 +110,10 @@ export const clearAuthCookies = (res, req = null) => {
   const options = getAuthCookieOptions({}, req);
   res.clearCookie("refreshToken", options);
   res.clearCookie("accessToken", options);
+  if (options.domain) {
+    const hostOnlyOptions = { ...options };
+    delete hostOnlyOptions.domain;
+    res.clearCookie("refreshToken", hostOnlyOptions);
+    res.clearCookie("accessToken", hostOnlyOptions);
+  }
 };

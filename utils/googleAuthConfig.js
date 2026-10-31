@@ -88,7 +88,7 @@ export const resolveFrontendUrl = (env = process.env) => {
         return "http://localhost:5173";
     }
 
-    const productionUrl = candidate ? new URL(candidate) : new URL("https://unicores.tech");
+    const productionUrl = candidate ? new URL(candidate) : new URL("https://www.unicores.tech");
     if (
         productionUrl.protocol !== "https:" ||
         !allowedProductionHosts.has(productionUrl.hostname.toLowerCase()) ||
@@ -99,7 +99,9 @@ export const resolveFrontendUrl = (env = process.env) => {
     ) {
         throw new Error("CLIENT_URL or FRONTEND_URL must use an approved UniCORE production frontend origin.");
     }
-    return productionUrl.origin;
+    return productionUrl.hostname.toLowerCase() === "unicores.tech"
+        ? "https://www.unicores.tech"
+        : productionUrl.origin;
 };
 
 export const resolveGoogleClientId = (env = process.env) => {
