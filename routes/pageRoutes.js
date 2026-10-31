@@ -4,11 +4,11 @@ import {
   deletePage,
   duplicatePage
 } from "../controller/DesignController.js";
-import { protect } from "../middleware/AuthMiddleware.js";
+import { protectStudentExam } from "../middleware/StudentExamSessionMiddleware.js";
 
 const router = express.Router();
 
-router.use(protect);
+router.use(protectStudentExam);
 router.put("/:pageId", updatePage);
 router.delete("/:pageId", deletePage);
 router.post("/:pageId/duplicate", duplicatePage);

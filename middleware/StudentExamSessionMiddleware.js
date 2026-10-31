@@ -52,7 +52,8 @@ export const protectStudentExam = catchAsync(async (req, res, next) => {
     throw new AppError("The Safe Exam Browser exam session has expired. Request a fresh launch from UniCORE.", 401);
   }
 
-  if (String(launchRecord.examId) !== String(req.params.examId)) {
+  const targetExamId = req.params.examId || req.body?.examId || req.query?.examId;
+  if (targetExamId && String(launchRecord.examId) !== String(targetExamId)) {
     logSebDiagnostic({
       stage: "session-binding",
       reason: "ATTEMPT_SESSION_MISMATCH",

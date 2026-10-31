@@ -1,21 +1,22 @@
 import "./config/config.js";
 import crypto from "crypto";
 import express from "express";
-import Docker from "dockerode";
 
 import {
   MAX_CODE_CHARS,
+  MAX_STDIN_CHARS,
   SANDBOX_IMAGE,
   SUPPORTED_LANGUAGES,
   runCode,
   validateCodeRequest,
 } from "./services/CodeRunnerService.js";
+import { createDockerClient } from "./services/dockerClient.js";
 
 const app = express();
 const port = Number(process.env.PORT || 8080);
 const host = process.env.HOST || "127.0.0.1";
 const secret = process.env.EXECUTION_SERVER_SECRET;
-const docker = new Docker({ socketPath: process.env.DOCKER_SOCKET_PATH || "/var/run/docker.sock" });
+const docker = createDockerClient();
 
 app.use(express.json({ limit: `${Math.ceil(MAX_CODE_CHARS / 1024) + 16}kb` }));
 
@@ -42,13 +43,29 @@ function authenticate(req, res, next) {
 async function dockerHealth() {
   try {
     await docker.ping();
+  } catch (err) {
+    return {
+      docker: "unavailable",
+      sandboxImage: "unknown",
+      diagnostic: "Docker daemon is unavailable. Start Docker Desktop and verify its configured endpoint.",
+    };
+  }
+
+  try {
     await docker.getImage(SANDBOX_IMAGE).inspect();
     return { docker: "available", sandboxImage: "available" };
   } catch (err) {
-    const message = err.statusCode === 404 ? "missing" : "unavailable";
+    if (err.statusCode === 404 || err.status === 404) {
+      return {
+        docker: "available",
+        sandboxImage: "missing",
+        diagnostic: `The ${SANDBOX_IMAGE} image is missing. Build it from Dockerfile.sandbox.`,
+      };
+    }
     return {
-      docker: err.statusCode === 404 ? "available" : "unavailable",
-      sandboxImage: message,
+      docker: "available",
+      sandboxImage: "unavailable",
+      diagnostic: "Docker could not inspect the sandbox image.",
     };
   }
 }
@@ -70,18 +87,24 @@ app.post("/execute", authenticate, async (req, res) => {
   if (!validation.ok) {
     return res.status(validation.statusCode).json({ ok: false, message: validation.message });
   }
-  if (stdin && typeof stdin !== "string") {
-    return res.status(400).json({ ok: false, message: "stdin must be a string." });
+  if (typeof stdin !== "string" || stdin.length > MAX_STDIN_CHARS) {
+    return res.status(400).json({ ok: false, message: "stdin must be a string no longer than 20000 characters." });
   }
 
   try {
     const result = await runCode(language, code, stdin, { docker, image: SANDBOX_IMAGE });
     res.status(200).json(result);
   } catch (err) {
-    console.error("[ExecutionServer] Execution failed:", err.message);
-    res.status(200).json({
+    console.error("[ExecutionServer] Sandbox execution failed.", {
+      code: err.code || "SANDBOX_ERROR",
+      statusCode: err.statusCode || err.status || null,
+    });
+    res.status(503).json({
       ok: false,
-      output: "Execution failed inside the sandbox.",
+      message: err.statusCode === 503
+        ? err.message
+        : "The sandbox could not execute this request.",
+      output: "",
       exitCode: -1,
       executionTime: 0,
     });

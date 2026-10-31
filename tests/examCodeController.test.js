@@ -271,7 +271,7 @@ describe("browser code execution authorization", () => {
 
     await expect(invoke(request())).rejects.toMatchObject({
       statusCode: 503,
-      message: expect.stringContaining("Code execution service is temporarily unavailable"),
+      message: expect.stringContaining("Docker daemon is unavailable"),
     });
     // Ensure student's submission wasn't modified or duplicated
     expect(submissionFindOne).toHaveBeenCalledOnce();

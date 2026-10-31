@@ -1,23 +1,7 @@
 // backend/services/DockerService.js
-import Docker from "dockerode";
 import { v4 as uuidv4 } from "uuid";
 import { AppError } from "../utils/AppError.js";
-
-function createDockerClient() {
-  const dockerHost = process.env.DOCKER_HOST;
-  if (dockerHost?.startsWith("unix://")) {
-    return new Docker({ socketPath: dockerHost.slice("unix://".length) });
-  }
-  if (dockerHost) {
-    const url = new URL(dockerHost.replace(/^tcp:/i, "http:"));
-    return new Docker({
-      host: url.hostname,
-      port: Number(url.port) || 2375,
-      protocol: url.protocol.replace(":", ""),
-    });
-  }
-  return new Docker({ socketPath: process.env.DOCKER_SOCKET_PATH || "/var/run/docker.sock" });
-}
+import { createDockerClient } from "./dockerClient.js";
 
 const docker = createDockerClient();
 const sessions = new Map();

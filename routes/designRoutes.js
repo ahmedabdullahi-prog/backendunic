@@ -7,11 +7,11 @@ import {
   deleteDesign,
   addPage
 } from "../controller/DesignController.js";
-import { protect } from "../middleware/AuthMiddleware.js";
+import { protectStudentExam } from "../middleware/StudentExamSessionMiddleware.js";
 
 const router = express.Router();
 
-router.use(protect);
+router.use(protectStudentExam);
 router.post("/", createDesign);
 router.get("/", getDesigns);
 router.get("/:id", getDesignById);

@@ -111,12 +111,16 @@ export const runStudentExamCode = catchAsync(async (req, res) => {
         err.code === "ENOENT" ||
         err.code === "ECONNREFUSED" ||
         err.code === "EACCES" ||
+        err.code === "ETIMEDOUT" ||
+        err.code === "EPIPE" ||
         err.message?.includes("connect ENOENT") ||
         err.message?.includes("connect ECONNREFUSED") ||
         err.message?.includes("Docker daemon not connected")
       ) {
         throw new AppError(
-          "Code execution service is temporarily unavailable. Please try again later.",
+          err.statusCode === 503
+            ? err.message
+            : "Docker daemon is unavailable. Start Docker Desktop and verify its configured endpoint, then retry.",
           503,
         );
       }

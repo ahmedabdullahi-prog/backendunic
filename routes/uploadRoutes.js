@@ -8,6 +8,7 @@
 import express from "express";
 import multer from "multer";
 import { uploadDesignImage } from "../controller/uploadController.js";
+import { protectStudentExam } from "../middleware/StudentExamSessionMiddleware.js";
 
 const router = express.Router();
 
@@ -26,6 +27,6 @@ const upload = multer({
 });
 
 // POST /api/upload/design — Upload design image
-router.post("/design", upload.single("image"), uploadDesignImage);
+router.post("/design", protectStudentExam, upload.single("image"), uploadDesignImage);
 
 export default router;

@@ -13,6 +13,12 @@ function sendError(res, error, fallback) {
 }
 
 async function assertExamDesignAccess(req, design) {
+  if (req.sebExamLaunch) {
+    if (!design.examId || String(design.examId) !== String(req.sebExamLaunch.examId)) {
+      throw new AppError("This design is not associated with your active Safe Exam Browser exam.", 403);
+    }
+    return;
+  }
   if (!design.examId && !design.questionId) return;
   if (!design.examId || !design.questionId) {
     throw new AppError("This design has an incomplete exam association.", 403);
@@ -43,6 +49,22 @@ async function assertExamDesignAccess(req, design) {
 }
 
 async function validateExamDesignContext(req) {
+  if (req.sebExamLaunch) {
+    const examId = req.sebExamLaunch.examId;
+    let questionId = req.body?.questionId;
+    const exam = await Exam.findById(examId);
+    if (!exam) throw new AppError("Exam not found.", 404);
+    if (questionId) {
+      const question = exam.questions?.id(String(questionId));
+      if (!question || question.type !== "design_lab") {
+        throw new AppError("This design is not associated with an available design question.", 403);
+      }
+    } else {
+      const designQuestion = exam.questions?.find((q) => q.type === "design_lab");
+      if (designQuestion) questionId = designQuestion._id;
+    }
+    return { examId, questionId };
+  }
   const { examId, questionId } = req.body;
   if (!examId && !questionId) return null;
   if (!examId || !questionId) {
@@ -84,7 +106,13 @@ export const createDesign = async (req, res) => {
 // GET ALL DESIGNS
 export const getDesigns = async (req, res) => {
   try {
-    const designs = await Design.find({ userId: req.user._id }).sort({ createdAt: -1 });
+    const filter = { userId: req.user._id };
+    if (req.sebExamLaunch) {
+      filter.examId = req.sebExamLaunch.examId;
+    } else if (req.query?.examId) {
+      filter.examId = req.query.examId;
+    }
+    const designs = await Design.find(filter).sort({ createdAt: -1 });
     res.status(200).json(designs);
   } catch (error) {
     console.error("Get Designs Error:", error);
@@ -150,7 +178,21 @@ export const deleteDesign = async (req, res) => {
 
 // GET TEMPLATES (Mock)
 export const getTemplates = async (req, res) => {
-  res.status(200).json([]);
+  try {
+    if (req.sebExamLaunch) {
+      const exam = await Exam.findById(req.sebExamLaunch.examId);
+      const templates = [];
+      exam?.questions?.forEach((q) => {
+        if (q.type === "design_lab" && Array.isArray(q.designTemplates)) {
+          templates.push(...q.designTemplates);
+        }
+      });
+      return res.status(200).json(templates);
+    }
+    res.status(200).json([]);
+  } catch (error) {
+    res.status(500).json({ error: "Failed to get templates" });
+  }
 };
 
 // POST PAGE

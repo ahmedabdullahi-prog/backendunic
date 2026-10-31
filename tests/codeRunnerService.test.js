@@ -80,7 +80,20 @@ describe("code runner sandbox", () => {
 
     await expect(runCode("python", "print(42)", "", { docker })).rejects.toMatchObject({
       statusCode: 503,
-      message: expect.stringContaining("Docker daemon not connected"),
+      message: expect.stringContaining("Docker daemon is unavailable"),
+    });
+  });
+
+  it("reports a missing sandbox image instead of masking it as an execution failure", async () => {
+    const missingImage = new Error("No such image");
+    missingImage.statusCode = 404;
+    const docker = {
+      createContainer: vi.fn().mockRejectedValue(missingImage),
+    };
+
+    await expect(runCode("python", "print(42)", "", { docker })).rejects.toMatchObject({
+      statusCode: 503,
+      message: expect.stringContaining("exam-sandbox:test sandbox image is missing"),
     });
   });
 

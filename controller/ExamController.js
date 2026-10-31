@@ -891,6 +891,7 @@ export const startExamSession = catchAsync(async (req, res) => {
       serverTime: new Date().toISOString(),
       studentName: studentUser?.name || "",
       studentId: studentUser?.universityId || "",
+      sebVerified: Boolean(req.sebExamLaunch),
       ...(req.sebExamLaunch?.sebQuitUrl
         ? { sebQuitUrl: req.sebExamLaunch.sebQuitUrl }
         : {}),
@@ -1019,6 +1020,7 @@ export const submitExam = catchAsync(async (req, res) => {
     throw new AppError("This exam has already been submitted", 403);
   }
 
+  const sebQuitUrl = req.sebExamLaunch?.sebQuitUrl || null;
   await stopExamSessions(studentId, examId);
   await invalidateSebSession({
     examId,
@@ -1030,7 +1032,7 @@ export const submitExam = catchAsync(async (req, res) => {
   res.status(200).json({
     status: "success",
     message: "Exam submitted successfully",
-    data: { submission: finalized },
+    data: { submission: finalized, ...(sebQuitUrl ? { sebQuitUrl } : {}) },
   });
 });
 

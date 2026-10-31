@@ -10,34 +10,52 @@
 // doesn't have one of these runtimes yet, add it to the Dockerfile — this
 // service assumes they exist on PATH.
 
-import Docker from "dockerode";
 import { AppError } from "../utils/AppError.js";
 
 import { resolvedImage } from "./DockerService.js";
-
-export function createDockerClient(options = {}) {
-  if (options.docker) return options.docker;
-  if (process.env.DOCKER_HOST) {
-    try {
-      const url = new URL(process.env.DOCKER_HOST.replace(/^tcp:/i, "http:"));
-      return new Docker({
-        host: url.hostname,
-        port: Number(url.port) || 2375,
-        protocol: url.protocol.replace(":", ""),
-      });
-    } catch {
-      return new Docker();
-    }
-  }
-  const socketPath = process.env.DOCKER_SOCKET_PATH || "/var/run/docker.sock";
-  return new Docker({ socketPath });
-}
+import { createDockerClient } from "./dockerClient.js";
 
 export const SANDBOX_IMAGE = "exam-sandbox:latest";
 export const TIMEOUT_MS = Number(process.env.CODE_RUNNER_TIMEOUT_MS || 10_000);
 export const MAX_OUTPUT_CHARS = Number(process.env.CODE_RUNNER_MAX_OUTPUT_CHARS || 20_000);
 export const MAX_CODE_CHARS = Number(process.env.CODE_RUNNER_MAX_CODE_CHARS || 50_000);
 export const MAX_STDIN_CHARS = 20_000;
+
+const DOCKER_UNAVAILABLE_CODES = new Set([
+  "EACCES",
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOENT",
+  "ENOTFOUND",
+  "EPIPE",
+  "ETIMEDOUT",
+]);
+
+function getDockerUnavailableError(error, image, creatingContainer = false) {
+  const statusCode = error.statusCode || error.status;
+  if (statusCode === 404) {
+    return creatingContainer
+      ? new AppError(
+        `The ${image} sandbox image is missing. Build it from Dockerfile.sandbox before running code.`,
+        503,
+      )
+      : new AppError("The sandbox container disappeared before execution completed.", 503);
+  }
+
+  if (
+    DOCKER_UNAVAILABLE_CODES.has(error.code) ||
+    DOCKER_UNAVAILABLE_CODES.has(error.cause?.code) ||
+    /docker daemon not connected|connect e(?:connrefused|noent|acces)/i.test(error.message || "")
+  ) {
+    return new AppError(
+      "Docker daemon is unavailable. Start Docker Desktop and verify its configured endpoint, then retry.",
+      503,
+    );
+  }
+
+  return null;
+}
 
 // Each entry: the file the student's code is written to, and the shell
 // command used to build/run it. Kept as plain shell strings (not arrays)
@@ -108,11 +126,8 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
     throw new AppError("Code execution runner is disabled in this environment.", 503);
   }
 
-  const docker = createDockerClient(options);
-  const image = options.image || resolvedImage;
-  if (!image) {
-    throw new AppError("The isolated code runner image is unavailable.", 503);
-  }
+  const docker = options.docker || createDockerClient();
+  const image = options.image || resolvedImage || SANDBOX_IMAGE;
   const runDir = "/tmp/run";
   // Base64-encode the student's code so we never have to worry about
   // escaping quotes/backticks/newlines when building the shell command.
@@ -164,14 +179,8 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
       WorkingDir: runDir,
     });
   } catch (err) {
-    if (
-      err.code === "ENOENT" ||
-      err.code === "ECONNREFUSED" ||
-      err.code === "EACCES" ||
-      (err.message && (err.message.includes("connect ENOENT") || err.message.includes("connect ECONNREFUSED") || err.message.includes("connect EACCES")))
-    ) {
-      throw new AppError("Code execution runner is unavailable (Docker daemon not connected).", 503);
-    }
+    const unavailableError = getDockerUnavailableError(err, image, true);
+    if (unavailableError) throw unavailableError;
     throw err;
   }
 
@@ -183,19 +192,7 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
   const startTime = Date.now();
 
   try {
-    try {
-      await container.start();
-    } catch (startErr) {
-      if (
-        startErr.code === "ENOENT" ||
-        startErr.code === "ECONNREFUSED" ||
-        startErr.code === "EACCES" ||
-        (startErr.message && (startErr.message.includes("connect ENOENT") || startErr.message.includes("connect ECONNREFUSED") || startErr.message.includes("connect EACCES")))
-      ) {
-        throw new AppError("Code execution runner is unavailable (Docker daemon not connected).", 503);
-      }
-      throw startErr;
-    }
+    await container.start();
 
     let timer;
     const waitPromise = container.wait();
@@ -213,8 +210,10 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
       if (!timedOut) throw error;
       try {
         await container.kill();
-      } catch {
-        /* The process may already have exited. */
+      } catch (killError) {
+        if (![404, 409].includes(killError.statusCode || killError.status)) {
+          throw killError;
+        }
       }
     } finally {
       clearTimeout(timer);
@@ -222,12 +221,22 @@ export const runCode = async (language, code, stdin = "", options = {}) => {
 
     const logBuffer = await container.logs({ stdout: true, stderr: true, follow: false });
     ({ stdout, stderr } = demuxLogs(logBuffer));
+  } catch (err) {
+    const unavailableError = getDockerUnavailableError(err, image);
+    if (unavailableError) throw unavailableError;
+    throw err;
   } finally {
     if (container) {
       try {
         await container.remove({ force: true });
-      } catch {
-        /* best effort cleanup */
+      } catch (removeError) {
+        if ((removeError.statusCode || removeError.status) !== 404) {
+          console.error("[CodeRunner] Sandbox container cleanup failed.", {
+            code: removeError.code || "DOCKER_ERROR",
+            statusCode: removeError.statusCode || removeError.status || null,
+          });
+          throw new AppError("Sandbox container cleanup failed; the execution result was discarded.", 503);
+        }
       }
     }
   }

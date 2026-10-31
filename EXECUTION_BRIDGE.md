@@ -11,7 +11,7 @@ This keeps the main backend on Render and runs untrusted code only on the PC tha
 ## Build the sandbox image on the PC
 
 ```bash
-cd E-library-Reservation-Systems-main/Backend
+cd backendunic
 docker build -f Dockerfile.sandbox -t exam-sandbox:latest .
 ```
 
@@ -40,6 +40,28 @@ npm run execution-server
 ```
 
 The bridge listens on localhost by default and never exposes `/var/run/docker.sock`.
+
+## Local Windows exam development
+
+Install and start Docker Desktop with Linux containers enabled. From the
+repository root, build the sandbox image:
+
+```powershell
+Set-Location .\backendunic
+docker build -f Dockerfile.sandbox -t exam-sandbox:latest .
+```
+
+The backend automatically uses Docker Desktop's `//./pipe/docker_engine` named
+pipe on Windows. Set `DOCKER_HOST=npipe:////./pipe/docker_engine` only if you
+need to override that default. Keep `ENABLE_DOCKER_SANDBOX=true` to explicitly
+select local sandbox execution; do not expose an unauthenticated Docker TCP
+endpoint. Restart the backend after configuring the environment.
+
+If execution reports that the daemon is unavailable, confirm `docker version`
+shows both client and server versions. If it reports a missing image, run the
+build command above. The backend and `/health` execution bridge report these
+conditions separately; failed infrastructure setup never returns a successful
+execution result.
 
 ## Render environment
 
