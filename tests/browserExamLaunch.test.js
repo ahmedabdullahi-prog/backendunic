@@ -217,7 +217,7 @@ describe("authenticated browser exam launch tokens", () => {
     process.env.WEBSITE_SITE_NAME = "unicore-api";
     process.env.CLIENT_URL = "https://www.unicores.tech";
     process.env.FRONTEND_URL = "https://www.unicores.tech";
-    process.env.SERVER_URL = "https://api.unicores.tech";
+    process.env.SERVER_URL = "https://apii.unicores.tech";
     process.env.SEB_QUIT_PASSWORD = "production-quit-password";
     exam.security.sebRequired = true;
 

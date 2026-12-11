@@ -36,7 +36,7 @@ describe('auth cookie configuration', () => {
 
   it('uses the shared production domain by default in production', async () => {
     process.env.NODE_ENV = 'production';
-process.env.SERVER_URL = 'https://api.unicores.tech';
+process.env.SERVER_URL = 'https://apii.unicores.tech';
     const { setAuthCookies } = await import('../utils/cookies.js');
 
     const res = {
@@ -52,7 +52,7 @@ expect(options.domain).toBe('.unicores.tech');  });
 
   it('uses the .tech cookie domain when the production API uses that domain', async () => {
     process.env.NODE_ENV = 'production';
-    process.env.SERVER_URL = 'https://api.unicores.tech';
+    process.env.SERVER_URL = 'https://apii.unicores.tech';
 
     const { setAuthCookies } = await import('../utils/cookies.js');
     const res = { cookie: vi.fn(), clearCookie: vi.fn() };
@@ -71,7 +71,7 @@ expect(options.domain).toBe('.unicores.tech');  });
 
     setAuthCookies(res, 'access-token', 'refresh-token', {
       secure: true,
-      headers: { host: 'api.unicores.tech' },
+      headers: { host: 'apii.unicores.tech' },
     });
 
     const accessCookie = res.cookie.mock.calls.find(([name]) => name === 'accessToken');
@@ -136,7 +136,7 @@ expect(options.domain).toBe('.unicores.tech');  });
 
   it('uses the .tech cookie domain when the production API uses that domain', async () => {
     process.env.NODE_ENV = 'production';
-    process.env.SERVER_URL = 'https://api.unicores.tech';
+    process.env.SERVER_URL = 'https://apii.unicores.tech';
 
     const { setAuthCookies } = await import('../utils/cookies.js');
     const res = { cookie: vi.fn(), clearCookie: vi.fn() };
@@ -202,14 +202,14 @@ expect(options.domain).toBe('.unicores.tech');  });
 
   it('removes legacy host-only production cookies before setting shared-domain cookies', async () => {
     process.env.NODE_ENV = 'production';
-    process.env.SERVER_URL = 'https://api.unicores.tech';
+    process.env.SERVER_URL = 'https://apii.unicores.tech';
 
     const { setAuthCookies } = await import('../utils/cookies.js');
     const res = { cookie: vi.fn(), clearCookie: vi.fn() };
 
     setAuthCookies(res, 'new-access-token', 'new-refresh-token', {
       secure: true,
-      headers: { host: 'api.unicores.tech' },
+      headers: { host: 'apii.unicores.tech' },
     });
 
     expect(res.clearCookie).toHaveBeenCalledWith('refreshToken', expect.not.objectContaining({ domain: expect.anything() }));

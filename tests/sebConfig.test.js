@@ -87,7 +87,7 @@ describe("Safe Exam Browser configuration", () => {
   it("hashes the exact settings used for the generated plist using SEB-JSON string rules", () => {
     const startUrl = "https://www.unicores.tech/exam-session/attempt?sebLaunchToken=opaque";
     const salt = Buffer.from("independent-config-key-fixture");
-    const origins = ["https://api.unicores.tech"];
+    const origins = ["https://apii.unicores.tech"];
     const quitUrl = "https://www.unicores.tech/exam-session/attempt?sebQuit=opaque";
     const quitPassword = "independent-test-password";
     const config = createSebConfig(startUrl, salt, origins, quitUrl, quitPassword);

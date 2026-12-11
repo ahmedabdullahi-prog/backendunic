@@ -302,8 +302,8 @@ describe('turnstile middleware', () => {
 
     await verifyTurnstile({
       body: { turnstileToken: "valid-production-token" },
-      headers: { host: "api.unicores.tech", origin: "https://www.unicores.tech" },
-      hostname: "api.unicores.tech",
+      headers: { host: "apii.unicores.tech", origin: "https://www.unicores.tech" },
+      hostname: "apii.unicores.tech",
       ip: "127.0.0.1",
       socket: {},
     }, {}, next);

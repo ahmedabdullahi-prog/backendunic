@@ -56,7 +56,7 @@ export const resolveGoogleCallbackUrl = (env = process.env) => {
     }
 
     if (isProduction) {
-        return "https://api.unicores.tech/api/v1/auth/google/callback";
+        return "https://apii.unicores.tech/api/v1/auth/google/callback";
     }
 
     return "http://localhost:8080/api/v1/auth/google/callback";

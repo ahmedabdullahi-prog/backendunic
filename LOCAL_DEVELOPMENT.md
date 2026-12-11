@@ -229,7 +229,7 @@ For Azure App Service, set the backend application settings explicitly:
 ```text
 NODE_ENV=production
 FRONTEND_URL=https://www.unicores.tech
-SERVER_URL=https://api.unicores.tech
+SERVER_URL=https://apii.unicores.tech
 COOKIE_DOMAIN=.unicores.tech
 COOKIE_SECURE=true
 COOKIE_SAMESITE=none
@@ -239,7 +239,7 @@ BUILD_VERSION=<deployed commit or release identifier>
 Keep the existing production JWT/database settings and `SEB_QUIT_PASSWORD`
 configured as backend-only secrets. The API enables credentialed CORS only for
 the production UniCORE frontend origins. In the production frontend build, use
-`VITE_API_BASE_URL=https://api.unicores.tech/api/v1`; exam calls continue through
+`VITE_API_BASE_URL=https://apii.unicores.tech/api/v1`; exam calls continue through
 the frontend proxy so SEB's request URL stays on the configured frontend origin.
 Local development continues to use `FRONTEND_URL=http://localhost:5173`,
 `SERVER_URL=http://localhost:8080`, and

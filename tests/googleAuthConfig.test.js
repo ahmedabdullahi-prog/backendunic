@@ -17,11 +17,11 @@ describe("resolveGoogleCallbackUrl", () => {
 
     it("uses the approved production callback when none is configured", () => {
         expect(resolveGoogleCallbackUrl({ NODE_ENV: "production" }))
-            .toBe("https://api.unicores.tech/api/v1/auth/google/callback");
+            .toBe("https://apii.unicores.tech/api/v1/auth/google/callback");
         expect(resolveGoogleCallbackUrl({
             NODE_ENV: "production",
-            GOOGLE_CALLBACK_URL: "https://api.unicores.tech/api/v1/auth/google/callback",
-        })).toBe("https://api.unicores.tech/api/v1/auth/google/callback");
+            GOOGLE_CALLBACK_URL: "https://apii.unicores.tech/api/v1/auth/google/callback",
+        })).toBe("https://apii.unicores.tech/api/v1/auth/google/callback");
     });
 
     it("ignores the malformed legacy SERVER_URL value in development", () => {
